@@ -6903,3 +6903,198 @@ func TestStrictValidator_CheckReadWriteOnlyViolation_NilSchema(t *testing.T) {
 	_, ok := v.checkReadWriteOnlyViolation("$.body.x", "x", "val", nil, DirectionRequest)
 	assert.False(t, ok)
 }
+
+func TestStrictValidator_AllowMapSchemas(t *testing.T) {
+	yml := `openapi: "3.1.0"
+info:
+  title: MapSchemas
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    GroupConfig:
+      type: object
+      properties:
+        model:
+          type: string
+    Routing:
+      type: object
+      properties:
+        strategy:
+          type: string
+        groups:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/GroupConfig"
+        labels:
+          type: object
+          additionalProperties: true
+        optional_groups:
+          anyOf:
+            - type: object
+              additionalProperties:
+                $ref: "#/components/schemas/GroupConfig"
+            - type: "null"
+        extensible_struct:
+          type: object
+          additionalProperties: true
+          properties:
+            known:
+              type: string
+`
+	model := buildSchemaFromYAML(t, yml)
+	schema := getSchema(t, model, "Routing")
+
+	opts := config.NewValidationOptions(config.WithStrictMode(), config.WithStrictAllowMapSchemas())
+	v := NewValidator(opts, 3.1)
+
+	t.Run("allows dynamic keys in typed map, free-form map, and nullable anyOf map", func(t *testing.T) {
+		data := map[string]any{
+			"strategy": "smart",
+			"groups": map[string]any{
+				"fast": map[string]any{"model": "gpt-4o"},
+			},
+			"labels": map[string]any{
+				"env":  "prod",
+				"team": "infra",
+			},
+			"optional_groups": map[string]any{
+				"fallback": map[string]any{"model": "gpt-4o-mini"},
+			},
+		}
+
+		result := v.Validate(Input{
+			Schema:    schema,
+			Data:      data,
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+
+		assert.True(t, result.Valid)
+		assert.Empty(t, result.UndeclaredValues)
+	})
+
+	t.Run("still catches undeclared properties inside typed map values", func(t *testing.T) {
+		data := map[string]any{
+			"strategy": "smart",
+			"groups": map[string]any{
+				"fast": map[string]any{
+					"model": "gpt-4o",
+					"typo":  true,
+				},
+			},
+		}
+
+		result := v.Validate(Input{
+			Schema:    schema,
+			Data:      data,
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+
+		assert.False(t, result.Valid)
+		require.Len(t, result.UndeclaredValues, 1)
+		assert.Equal(t, "typo", result.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.groups.fast.typo", result.UndeclaredValues[0].Path)
+	})
+
+	t.Run("still catches undeclared properties inside nullable anyOf map values", func(t *testing.T) {
+		data := map[string]any{
+			"strategy": "smart",
+			"optional_groups": map[string]any{
+				"fallback": map[string]any{
+					"model": "gpt-4o-mini",
+					"bogus": 123,
+				},
+			},
+		}
+
+		result := v.Validate(Input{
+			Schema:    schema,
+			Data:      data,
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+
+		assert.False(t, result.Valid)
+		require.Len(t, result.UndeclaredValues, 1)
+		assert.Equal(t, "bogus", result.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.optional_groups.fallback.bogus", result.UndeclaredValues[0].Path)
+	})
+
+	t.Run("still rejects undeclared properties on structs that declare properties alongside additionalProperties true", func(t *testing.T) {
+		data := map[string]any{
+			"extensible_struct": map[string]any{
+				"known": "ok",
+				"extra": "nope",
+			},
+		}
+
+		result := v.Validate(Input{
+			Schema:    schema,
+			Data:      data,
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+
+		assert.False(t, result.Valid)
+		require.Len(t, result.UndeclaredValues, 1)
+		assert.Equal(t, "extra", result.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.extensible_struct.extra", result.UndeclaredValues[0].Path)
+	})
+
+	t.Run("allOf wrapping a map schema allows dynamic keys and validates map values", func(t *testing.T) {
+		allOfYAML := `openapi: "3.1.0"
+info:
+  title: AllOfMap
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    GroupConfig:
+      type: object
+      properties:
+        model:
+          type: string
+    WrappedMap:
+      allOf:
+        - type: object
+          additionalProperties:
+            $ref: "#/components/schemas/GroupConfig"
+`
+		allOfModel := buildSchemaFromYAML(t, allOfYAML)
+		allOfSchema := getSchema(t, allOfModel, "WrappedMap")
+
+		okResult := v.Validate(Input{
+			Schema:    allOfSchema,
+			Data:      map[string]any{"primary": map[string]any{"model": "gpt-4o"}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.True(t, okResult.Valid)
+		assert.Empty(t, okResult.UndeclaredValues)
+
+		badResult := v.Validate(Input{
+			Schema:    allOfSchema,
+			Data:      map[string]any{"primary": map[string]any{"model": "gpt-4o", "typo": true}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, badResult.Valid)
+		require.Len(t, badResult.UndeclaredValues, 1)
+		assert.Equal(t, "typo", badResult.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.primary.typo", badResult.UndeclaredValues[0].Path)
+	})
+}

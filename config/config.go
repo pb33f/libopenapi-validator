@@ -107,6 +107,7 @@ type ValidationOptions struct {
 	strictIgnoredHeadersMerge bool     // Internal: true if merging with defaults
 	StrictRejectReadOnly      bool     // Reject readOnly properties in requests
 	StrictRejectWriteOnly     bool     // Reject writeOnly properties in responses
+	StrictAllowMapSchemas     bool     // Allow dynamic keys in pure map schemas (additionalProperties without properties)
 }
 
 // Option Enables an 'Options pattern' approach
@@ -229,6 +230,7 @@ func WithExistingOpts(options *ValidationOptions) Option {
 			o.strictIgnoredHeadersMerge = options.strictIgnoredHeadersMerge
 			o.StrictRejectReadOnly = options.StrictRejectReadOnly
 			o.StrictRejectWriteOnly = options.StrictRejectWriteOnly
+			o.StrictAllowMapSchemas = options.StrictAllowMapSchemas
 		}
 	}
 }
@@ -512,6 +514,16 @@ func WithStrictRejectReadOnly() Option {
 func WithStrictRejectWriteOnly() Option {
 	return func(o *ValidationOptions) {
 		o.StrictRejectWriteOnly = true
+	}
+}
+
+// WithStrictAllowMapSchemas allows arbitrary dynamic keys in pure map/dictionary schemas
+// (object schemas that declare additionalProperties: true or additionalProperties: {schema}
+// without declaring explicit properties), while still recursively validating map values
+// against the additionalProperties schema in strict mode.
+func WithStrictAllowMapSchemas() Option {
+	return func(o *ValidationOptions) {
+		o.StrictAllowMapSchemas = true
 	}
 }
 
