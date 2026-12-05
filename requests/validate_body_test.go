@@ -2000,6 +2000,55 @@ paths:
 	assert.Len(t, errors, 1)
 }
 
+func TestValidateBody_URLEncodedRequest_PercentEncodedReservedChars(t *testing.T) {
+	spec := `openapi: 3.1.0
+paths:
+  /oauth/token:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required:
+                - grant_type
+                - resource
+              properties:
+                grant_type:
+                  type: string
+                  const: "urn:ietf:params:oauth:grant-type:token-exchange"
+                resource:
+                  type: string`
+
+	doc, err := libopenapi.NewDocument([]byte(spec))
+	require.NoError(t, err)
+
+	m, err := doc.BuildV3Model()
+	require.NoError(t, err)
+	v := NewRequestBodyValidator(&m.Model, config.WithURLEncodedBodyValidation())
+
+	// Compliant percent-encoded wire body (as produced by url.Values.Encode / http.PostForm)
+	encodedBody := "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&resource=https%3A%2F%2Fexample.com%2Fapi"
+	request, err := http.NewRequest(http.MethodPost, "https://things.com/oauth/token", bytes.NewBufferString(encodedBody))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	valid, errs := v.ValidateRequestBody(request)
+	assert.True(t, valid, errs)
+	assert.Empty(t, errs)
+
+	// Unencoded literal reserved characters still rejected when allowReserved is false
+	rawBody := "grant_type=urn:ietf:params:oauth:grant-type:token-exchange&resource=https://example.com/api"
+	request, err = http.NewRequest(http.MethodPost, "https://things.com/oauth/token", bytes.NewBufferString(rawBody))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	valid, errs = v.ValidateRequestBody(request)
+	assert.False(t, valid)
+	assert.NotEmpty(t, errs)
+}
+
 func TestValidateBody_XmlRequest(t *testing.T) {
 	spec := `openapi: 3.1.0
 paths:
