@@ -99,6 +99,8 @@ func (v *Validator) validateAllOf(ctx *traversalContext, schema *base.Schema, da
 		return v.recurseIntoAllOfDeclaredProperties(ctx, schema.AllOf, data, allDeclared)
 	}
 
+	mapAllowed, mapAddlSchemas := v.allOfMapSchemas(schema)
+
 	// Check each property in data
 	for propName, propValue := range data {
 		propPath := buildPath(ctx.path, propName)
@@ -125,12 +127,40 @@ func (v *Validator) validateAllOf(ctx *traversalContext, schema *base.Schema, da
 			continue
 		}
 
-		// Not declared - report as undeclared
-		undeclared = append(undeclared,
-			newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(allDeclared), ctx.direction, schema))
+		if !mapAllowed {
+			// Not declared - report as undeclared
+			undeclared = append(undeclared,
+				newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(allDeclared), ctx.direction, schema))
+		}
+		for _, addlSchema := range mapAddlSchemas {
+			undeclared = append(undeclared, v.validateValue(propCtx, addlSchema, propValue)...)
+		}
 	}
 
 	return undeclared
+}
+
+func (v *Validator) allOfMapSchemas(schema *base.Schema) (bool, []*base.Schema) {
+	var allowed bool
+	var addlSchemas []*base.Schema
+	collect := func(s *base.Schema) {
+		if !v.allowMapSchema(s) {
+			return
+		}
+		allowed = true
+		if s.AdditionalProperties.IsA() && s.AdditionalProperties.A != nil {
+			if addl := s.AdditionalProperties.A.Schema(); addl != nil {
+				addlSchemas = append(addlSchemas, addl)
+			}
+		}
+	}
+	collect(schema)
+	for _, proxy := range schema.AllOf {
+		if proxy != nil {
+			collect(proxy.Schema())
+		}
+	}
+	return allowed, addlSchemas
 }
 
 // validateOneOf finds the matching oneOf variant and validates against it.
@@ -235,14 +265,33 @@ func (v *Validator) validateVariantWithParent(ctx *traversalContext, parent *bas
 			continue
 		}
 
-		// Not declared - report as undeclared
-		// Use variant schema location if available, otherwise fall back to parent
-		locationSchema := variant
-		if locationSchema == nil || locationSchema.GoLow() == nil {
-			locationSchema = parent
+		var mapAddlSchema *base.Schema
+		allowedByMap := false
+		if v.allowMapSchema(variant) {
+			allowedByMap = true
+			if variant.AdditionalProperties.IsA() && variant.AdditionalProperties.A != nil {
+				mapAddlSchema = variant.AdditionalProperties.A.Schema()
+			}
+		} else if v.allowMapSchema(parent) {
+			allowedByMap = true
+			if parent.AdditionalProperties.IsA() && parent.AdditionalProperties.A != nil {
+				mapAddlSchema = parent.AdditionalProperties.A.Schema()
+			}
 		}
-		undeclared = append(undeclared,
-			newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(allDeclared), ctx.direction, locationSchema))
+
+		if !allowedByMap {
+			// Not declared - report as undeclared
+			// Use variant schema location if available, otherwise fall back to parent
+			locationSchema := variant
+			if locationSchema == nil || locationSchema.GoLow() == nil {
+				locationSchema = parent
+			}
+			undeclared = append(undeclared,
+				newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(allDeclared), ctx.direction, locationSchema))
+		}
+		if mapAddlSchema != nil {
+			undeclared = append(undeclared, v.validateValue(propCtx, mapAddlSchema, propValue)...)
+		}
 	}
 
 	return undeclared

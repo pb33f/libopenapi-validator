@@ -65,10 +65,12 @@ func (v *Validator) validateObject(ctx *traversalContext, schema *base.Schema, d
 		}
 
 		if !isPropertyDeclared(propName, declared, patterns) {
-			undeclared = append(undeclared,
-				newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(declared), ctx.direction, schema))
+			if !v.allowMapSchema(schema) {
+				undeclared = append(undeclared,
+					newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(declared), ctx.direction, schema))
+			}
 
-			// even if undeclared, recurse into additionalProperties schema if present
+			// recurse into additionalProperties schema if present
 			if schema.AdditionalProperties != nil && schema.AdditionalProperties.IsA() {
 				addlProxy := schema.AdditionalProperties.A
 				if addlProxy != nil {
@@ -103,6 +105,24 @@ func (v *Validator) validateObject(ctx *traversalContext, schema *base.Schema, d
 	}
 
 	return undeclared
+}
+
+// allowMapSchema reports whether schema is a pure map/dictionary schema whose
+// dynamic keys should be permitted under WithStrictAllowMapSchemas.
+func (v *Validator) allowMapSchema(schema *base.Schema) bool {
+	return v.options != nil && v.options.StrictAllowMapSchemas && isMapSchema(schema)
+}
+
+// isMapSchema reports whether schema declares additionalProperties (true or a subschema)
+// without declaring explicit properties.
+func isMapSchema(schema *base.Schema) bool {
+	if schema == nil || schema.AdditionalProperties == nil {
+		return false
+	}
+	if schema.Properties != nil && schema.Properties.Len() > 0 {
+		return false
+	}
+	return schema.AdditionalProperties.IsA() || (schema.AdditionalProperties.IsB() && schema.AdditionalProperties.B)
 }
 
 // shouldReportUndeclared determines if strict mode should report undeclared

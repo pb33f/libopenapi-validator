@@ -700,6 +700,7 @@ func TestWithExistingOpts_StrictFields(t *testing.T) {
 		StrictMode:                true,
 		StrictRejectReadOnly:      true,
 		StrictRejectWriteOnly:     true,
+		StrictAllowMapSchemas:     true,
 		StrictIgnorePaths:         []string{"$.body.*"},
 		StrictIgnoredHeaders:      []string{"x-custom"},
 		strictIgnoredHeadersMerge: true,
@@ -711,6 +712,7 @@ func TestWithExistingOpts_StrictFields(t *testing.T) {
 	assert.True(t, opts.StrictMode)
 	assert.True(t, opts.StrictRejectReadOnly)
 	assert.True(t, opts.StrictRejectWriteOnly)
+	assert.True(t, opts.StrictAllowMapSchemas)
 	assert.Equal(t, original.StrictIgnorePaths, opts.StrictIgnorePaths)
 	assert.Equal(t, original.StrictIgnoredHeaders, opts.StrictIgnoredHeaders)
 	assert.True(t, opts.strictIgnoredHeadersMerge)
@@ -725,6 +727,11 @@ func TestWithStrictRejectReadOnly(t *testing.T) {
 func TestWithStrictRejectWriteOnly(t *testing.T) {
 	opts := NewValidationOptions(WithStrictRejectWriteOnly())
 	assert.True(t, opts.StrictRejectWriteOnly)
+}
+
+func TestWithStrictAllowMapSchemas(t *testing.T) {
+	opts := NewValidationOptions(WithStrictAllowMapSchemas())
+	assert.True(t, opts.StrictAllowMapSchemas)
 }
 
 func TestStrictModeWithIgnorePaths(t *testing.T) {
