@@ -459,7 +459,7 @@ func TestValidateResponseSchema_HeadWithBodyFails(t *testing.T) {
 	assert.Contains(t, errs[0].Reason, "must not contain a body")
 }
 
-func TestValidateResponseSchema_EmptyBodySkipsValidation(t *testing.T) {
+func TestValidateResponseSchema_EmptyBodyFailsValidation(t *testing.T) {
 	schema := parseSchemaFromSpec(t, `type: object`, 3.1)
 
 	valid, errs := ValidateResponseSchema(&ValidateResponseSchemaInput{
@@ -469,8 +469,9 @@ func TestValidateResponseSchema_EmptyBodySkipsValidation(t *testing.T) {
 		Version:  3.1,
 	})
 
-	assert.True(t, valid)
-	assert.Empty(t, errs)
+	assert.False(t, valid)
+	require.Len(t, errs, 1)
+	assert.Contains(t, errs[0].Message, "response body is empty")
 }
 
 func TestValidateResponseSchema_UnreadableBodyReturnsStructuredError(t *testing.T) {
@@ -595,4 +596,87 @@ func TestValidateResponseSchema_IgnoresEmptyKeywordLocationErrors(t *testing.T) 
 	assert.False(t, valid)
 	require.Len(t, errors, 1)
 	assert.Empty(t, errors[0].SchemaValidationErrors)
+}
+
+func TestValidateResponseSchema_NullBodyValidatedAgainstSchema(t *testing.T) {
+	t.Run("non-nullable 3.1 object rejects literal null", func(t *testing.T) {
+		schema := parseSchemaFromSpec(t, `type: object
+properties:
+  id:
+    type: string`, 3.1)
+
+		valid, errs := ValidateResponseSchema(&ValidateResponseSchemaInput{
+			Request:  postRequest(),
+			Response: responseWithBody(`null`),
+			Schema:   schema,
+			Version:  3.1,
+		})
+
+		assert.False(t, valid)
+		require.Len(t, errs, 1)
+		require.NotEmpty(t, errs[0].SchemaValidationErrors)
+		assert.Contains(t, errs[0].SchemaValidationErrors[0].Reason, "got null")
+	})
+
+	t.Run("nullable 3.1 schema accepts literal null", func(t *testing.T) {
+		schema := parseSchemaFromSpec(t, `type:
+  - object
+  - "null"`, 3.1)
+
+		valid, errs := ValidateResponseSchema(&ValidateResponseSchemaInput{
+			Request:  postRequest(),
+			Response: responseWithBody(`null`),
+			Schema:   schema,
+			Version:  3.1,
+		})
+
+		assert.True(t, valid)
+		assert.Empty(t, errs)
+	})
+
+	t.Run("nullable 3.0 schema accepts literal null", func(t *testing.T) {
+		schema := parseSchemaFromSpec(t, `type: object
+nullable: true`, 3.0)
+
+		valid, errs := ValidateResponseSchema(&ValidateResponseSchemaInput{
+			Request:  postRequest(),
+			Response: responseWithBody(`null`),
+			Schema:   schema,
+			Version:  3.0,
+		})
+
+		assert.True(t, valid)
+		assert.Empty(t, errs)
+	})
+
+	t.Run("ambiguous oneOf with two nullable branches rejects literal null", func(t *testing.T) {
+		schema := parseSchemaFromSpec(t, `oneOf:
+  - type: [string, "null"]
+  - type: [integer, "null"]`, 3.1)
+
+		valid, errs := ValidateResponseSchema(&ValidateResponseSchemaInput{
+			Request:  postRequest(),
+			Response: responseWithBody(`null`),
+			Schema:   schema,
+			Version:  3.1,
+		})
+
+		assert.False(t, valid)
+		require.Len(t, errs, 1)
+	})
+}
+
+func TestValidateResponseSchema_HeadWithEmptyReaderSkipsValidation(t *testing.T) {
+	schema := parseSchemaFromSpec(t, `type: object`, 3.1)
+	req, _ := http.NewRequest(http.MethodHead, "/test", nil)
+
+	valid, errs := ValidateResponseSchema(&ValidateResponseSchemaInput{
+		Request:  req,
+		Response: responseWithBody(""),
+		Schema:   schema,
+		Version:  3.1,
+	})
+
+	assert.True(t, valid)
+	assert.Empty(t, errs)
 }

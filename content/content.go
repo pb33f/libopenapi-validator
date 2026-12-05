@@ -394,11 +394,15 @@ func JSONDecoder() Decoder {
 		if input == nil || input.Body == nil {
 			return nil, nil
 		}
-		decoder := json.NewDecoder(input.Body)
+		body, err := io.ReadAll(input.Body)
+		if err != nil {
+			return nil, err
+		}
+		if len(body) == 0 {
+			return nil, nil
+		}
+		decoder := json.NewDecoder(bytes.NewReader(body))
 		if err := decoder.Decode(&value); err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil, nil
-			}
 			return nil, err
 		}
 		if _, err := decoder.Token(); !errors.Is(err, io.EOF) {

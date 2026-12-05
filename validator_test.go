@@ -1652,7 +1652,7 @@ func TestNewValidator_PetStore_UploadImage200_InvalidRequestBodyType(t *testing.
 	valid, errors := v.ValidateHttpRequestResponse(request, res.Result())
 
 	assert.False(t, valid)
-	assert.Len(t, errors, 1)
+	assert.Len(t, errors, 2)
 }
 
 func TestNewValidator_PetStore_UploadImage200_Valid(t *testing.T) {
