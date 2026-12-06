@@ -7097,4 +7097,53 @@ components:
 		assert.Equal(t, "typo", badResult.UndeclaredValues[0].Name)
 		assert.Equal(t, "$.body.primary.typo", badResult.UndeclaredValues[0].Path)
 	})
+
+	t.Run("parent map schema combined with anyOf allows dynamic keys and validates map values", func(t *testing.T) {
+		parentMapYAML := `openapi: "3.1.0"
+info:
+  title: ParentMapAnyOf
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    GroupConfig:
+      type: object
+      properties:
+        model:
+          type: string
+    ParentMapWithAnyOf:
+      type: object
+      additionalProperties:
+        $ref: "#/components/schemas/GroupConfig"
+      anyOf:
+        - required: [primary]
+        - required: [fallback]
+`
+		parentMapModel := buildSchemaFromYAML(t, parentMapYAML)
+		parentMapSchema := getSchema(t, parentMapModel, "ParentMapWithAnyOf")
+
+		okResult := v.Validate(Input{
+			Schema:    parentMapSchema,
+			Data:      map[string]any{"primary": map[string]any{"model": "gpt-4o"}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.True(t, okResult.Valid)
+		assert.Empty(t, okResult.UndeclaredValues)
+
+		badResult := v.Validate(Input{
+			Schema:    parentMapSchema,
+			Data:      map[string]any{"primary": map[string]any{"model": "gpt-4o", "typo": true}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, badResult.Valid)
+		require.Len(t, badResult.UndeclaredValues, 1)
+		assert.Equal(t, "typo", badResult.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.primary.typo", badResult.UndeclaredValues[0].Path)
+	})
 }
