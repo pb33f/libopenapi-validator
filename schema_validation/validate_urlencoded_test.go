@@ -570,3 +570,50 @@ paths:
 	valid, _ = v.ValidateURLEncodedString(nil, nil, "a=1")
 	assert.False(t, valid)
 }
+
+func TestValidateURLEncoded_ExplodedSingleArrayAndUnknownStyle(t *testing.T) {
+	spec := `openapi: 3.1.0
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                explodedArr:
+                  type: array
+                  items:
+                    type: string
+                customStyleArr:
+                  type: array
+                  items:
+                    type: string
+            encoding:
+              explodedArr:
+                style: form
+                explode: true
+              customStyleArr:
+                style: customStyle
+                explode: false`
+
+	doc, err := libopenapi.NewDocument([]byte(spec))
+	assert.NoError(t, err)
+
+	v3Doc, err := doc.BuildV3Model()
+	assert.NoError(t, err)
+
+	mt := v3Doc.Model.Paths.PathItems.GetOrZero("/items").Post.RequestBody.Content.GetOrZero("application/x-www-form-urlencoded")
+	v := NewURLEncodedValidator()
+
+	// Single-item exploded array passes raw string through unchanged (percent-encoded colon allowed).
+	valid, errs := v.ValidateURLEncodedString(mt.Schema.Schema(), mt.Encoding, "explodedArr=urn%3Afoo")
+	assert.True(t, valid)
+	assert.Empty(t, errs)
+
+	// Unexploded array with an unrecognized style falls back to raw value unchanged.
+	valid, errs = v.ValidateURLEncodedString(mt.Schema.Schema(), mt.Encoding, "customStyleArr=urn%3Abar")
+	assert.True(t, valid)
+	assert.Empty(t, errs)
+}
