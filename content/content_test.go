@@ -221,6 +221,11 @@ func TestJSONYAMLAndStringDecoders(t *testing.T) {
 	value, err = JSONDecoder().Decode(&DecodeInput{Body: bytes.NewReader(nil)})
 	require.NoError(t, err)
 	assert.Nil(t, value)
+	_, err = JSONDecoder().Decode(&DecodeInput{Body: bytes.NewBufferString("   \n\t")})
+	assert.Error(t, err)
+	value, err = JSONDecoder().Decode(&DecodeInput{Body: bytes.NewBufferString("null")})
+	require.NoError(t, err)
+	assert.Nil(t, value)
 	_, err = JSONDecoder().Decode(&DecodeInput{Body: bytes.NewBufferString(`{`)})
 	assert.Error(t, err)
 	_, err = JSONDecoder().Decode(&DecodeInput{Body: bytes.NewBufferString(`{"first":true}{"second":true}`)})
@@ -413,7 +418,7 @@ type failingReader struct{}
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
 
 func TestDecoderReadFailures(t *testing.T) {
-	inputs := []Decoder{TextDecoder(), FormDecoder()}
+	inputs := []Decoder{JSONDecoder(), TextDecoder(), FormDecoder()}
 	for _, decoder := range inputs {
 		_, err := decoder.Decode(&DecodeInput{Body: failingReader{}})
 		assert.ErrorContains(t, err, "read failed")

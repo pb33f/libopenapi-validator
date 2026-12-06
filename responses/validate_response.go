@@ -223,9 +223,31 @@ func ValidateResponseSchema(input *ValidateResponseSchemaInput) (bool, []*liberr
 		}
 	}
 
-	// no response body? failed to decode anything? nothing to do here.
-	if responseBody == nil || decodedObj == nil {
-		return true, nil
+	// Handle empty response bodies (e.g., 0-byte readers such as httptest.ResponseRecorder).
+	if len(responseBody) == 0 {
+		if request != nil && request.Method == http.MethodHead {
+			return true, nil
+		}
+		if !input.ValueDecoded || decodedObj == nil {
+			line := 1
+			col := 0
+			if low := schema.GoLow(); low != nil && low.Type.KeyNode != nil {
+				line = low.Type.KeyNode.Line
+				col = low.Type.KeyNode.Column
+			}
+			validationErrors = append(validationErrors, &liberrors.ValidationError{
+				ValidationType:    helpers.ResponseBodyValidation,
+				ValidationSubType: helpers.Schema,
+				Message: fmt.Sprintf("%d response body is empty for '%s'",
+					response.StatusCode, request.URL.Path),
+				Reason:   "The response body is empty but there is a schema defined",
+				SpecLine: line,
+				SpecCol:  col,
+				HowToFix: liberrors.HowToFixInvalidSchema,
+				Context:  schema,
+			})
+			return false, validationErrors
+		}
 	}
 
 	// validate the object against the schema
@@ -268,7 +290,7 @@ func ValidateResponseSchema(input *ValidateResponseSchemaInput) (bool, []*liberr
 					val := instanceLocationRegex.FindStringSubmatch(er.InstanceLocation)
 					var referenceObject string
 
-					if len(val) > 0 {
+					if len(val) > 0 && decodedObj != nil {
 						referenceIndex, _ := strconv.Atoi(val[1])
 						if reflect.ValueOf(decodedObj).Type().Kind() == reflect.Slice {
 							found := decodedObj.([]any)[referenceIndex]
