@@ -131,6 +131,81 @@ func TestTransformURLEncodedToSchemaJSON(t *testing.T) {
 		assert.Empty(t, errs)
 		assert.Equal(t, int64(123), res["num"])
 	})
+
+	t.Run("Percent-encoded reserved characters accepted when allowReserved is false", func(t *testing.T) {
+		props := orderedmap.New[string, *base.SchemaProxy]()
+		props.Set("grant_type", base.CreateSchemaProxy(&base.Schema{Type: []string{helpers.String}}))
+		props.Set("resource", base.CreateSchemaProxy(&base.Schema{Type: []string{helpers.String}}))
+		props.Set("scope", base.CreateSchemaProxy(&base.Schema{Type: []string{helpers.String}}))
+		props.Set("filter", base.CreateSchemaProxy(&base.Schema{Type: []string{helpers.Object}}))
+		schema := &base.Schema{Properties: props, Type: []string{helpers.Object}}
+
+		// Standard url.Values.Encode() output for RFC 8693 token exchange (colons, slashes, space as '+')
+		body := "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange" +
+			"&resource=https%3A%2F%2Fexample.com%2Fapi%2Fv1%2Forgs%2Facme" +
+			"&scope=organization%3Aread+project%3Awrite" +
+			"&filter%5BdateRange%5D=2026-05-17%2C2026-07-17"
+
+		res, errs := TransformURLEncodedToSchemaJSON(body, schema, nil)
+		assert.Empty(t, errs)
+		assert.Equal(t, "urn:ietf:params:oauth:grant-type:token-exchange", res["grant_type"])
+		assert.Equal(t, "https://example.com/api/v1/orgs/acme", res["resource"])
+		assert.Equal(t, "organization:read project:write", res["scope"])
+		filter, ok := res["filter"].(map[string]any)
+		assert.True(t, ok)
+		assert.Equal(t, "2026-05-17,2026-07-17", filter["dateRange"])
+	})
+
+	t.Run("Unencoded literal reserved characters still rejected when allowReserved is false", func(t *testing.T) {
+		props := orderedmap.New[string, *base.SchemaProxy]()
+		props.Set("grant_type", base.CreateSchemaProxy(&base.Schema{Type: []string{helpers.String}}))
+		props.Set("filter", base.CreateSchemaProxy(&base.Schema{Type: []string{helpers.Object}}))
+		schema := &base.Schema{Properties: props, Type: []string{helpers.Object}}
+
+		_, errs := TransformURLEncodedToSchemaJSON("grant_type=urn:ietf:params:oauth:grant-type:token-exchange", schema, nil)
+		assert.Len(t, errs, 1)
+		assert.Contains(t, errs[0].Message, "contains reserved characters")
+
+		_, errs = TransformURLEncodedToSchemaJSON("filter[dateRange]=2026-05-17,2026-07-17", schema, nil)
+		assert.Len(t, errs, 1)
+		assert.Contains(t, errs[0].Message, "contains reserved characters")
+	})
+
+	t.Run("JSON contentType encoding ignores allowReserved on decoded string values", func(t *testing.T) {
+		props := orderedmap.New[string, *base.SchemaProxy]()
+		props.Set("payload", base.CreateSchemaProxy(&base.Schema{Type: []string{helpers.Object}}))
+		schema := &base.Schema{Properties: props, Type: []string{helpers.Object}}
+
+		encodings := orderedmap.New[string, *v3.Encoding]()
+		encodings.Set("payload", &v3.Encoding{ContentType: helpers.JSONContentType})
+
+		res, errs := TransformURLEncodedToSchemaJSON(`payload=%7B%22url%22%3A%22https%3A%2F%2Fexample.com%22%7D`, schema, encodings)
+		assert.Empty(t, errs)
+		payload, ok := res["payload"].(map[string]any)
+		assert.True(t, ok)
+		assert.Equal(t, "https://example.com", payload["url"])
+	})
+
+	t.Run("Unexploded array allows delimiter and percent-encoded items but rejects unencoded reserved chars", func(t *testing.T) {
+		explodeFalse := false
+		props := orderedmap.New[string, *base.SchemaProxy]()
+		props.Set("items", base.CreateSchemaProxy(&base.Schema{
+			Type:  []string{helpers.Array},
+			Items: &base.DynamicValue[*base.SchemaProxy, bool]{A: base.CreateSchemaProxy(&base.Schema{Type: []string{helpers.String}})},
+		}))
+		schema := &base.Schema{Properties: props, Type: []string{helpers.Object}}
+
+		encodings := orderedmap.New[string, *v3.Encoding]()
+		encodings.Set("items", &v3.Encoding{Style: helpers.Form, Explode: &explodeFalse})
+
+		res, errs := TransformURLEncodedToSchemaJSON("items=a%3Ab,c%2Fd", schema, encodings)
+		assert.Empty(t, errs)
+		assert.Equal(t, []any{"a:b", "c/d"}, res["items"])
+
+		_, errs = TransformURLEncodedToSchemaJSON("items=a:b,c", schema, encodings)
+		assert.Len(t, errs, 1)
+		assert.Contains(t, errs[0].Message, "contains reserved characters")
+	})
 }
 
 func TestApplyEncodingRules(t *testing.T) {
@@ -494,4 +569,51 @@ paths:
 
 	valid, _ = v.ValidateURLEncodedString(nil, nil, "a=1")
 	assert.False(t, valid)
+}
+
+func TestValidateURLEncoded_ExplodedSingleArrayAndUnknownStyle(t *testing.T) {
+	spec := `openapi: 3.1.0
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                explodedArr:
+                  type: array
+                  items:
+                    type: string
+                customStyleArr:
+                  type: array
+                  items:
+                    type: string
+            encoding:
+              explodedArr:
+                style: form
+                explode: true
+              customStyleArr:
+                style: customStyle
+                explode: false`
+
+	doc, err := libopenapi.NewDocument([]byte(spec))
+	assert.NoError(t, err)
+
+	v3Doc, err := doc.BuildV3Model()
+	assert.NoError(t, err)
+
+	mt := v3Doc.Model.Paths.PathItems.GetOrZero("/items").Post.RequestBody.Content.GetOrZero("application/x-www-form-urlencoded")
+	v := NewURLEncodedValidator()
+
+	// Single-item exploded array passes raw string through unchanged (percent-encoded colon allowed).
+	valid, errs := v.ValidateURLEncodedString(mt.Schema.Schema(), mt.Encoding, "explodedArr=urn%3Afoo")
+	assert.True(t, valid)
+	assert.Empty(t, errs)
+
+	// Unexploded array with an unrecognized style falls back to raw value unchanged.
+	valid, errs = v.ValidateURLEncodedString(mt.Schema.Schema(), mt.Encoding, "customStyleArr=urn%3Abar")
+	assert.True(t, valid)
+	assert.Empty(t, errs)
 }

@@ -21,12 +21,13 @@ import (
 var rxReserved = regexp.MustCompile(`[:/?#\[\]@!$&'()*+,;=]`)
 
 func TransformURLEncodedToSchemaJSON(bodyString string, schema *base.Schema, encoding *orderedmap.Map[string, *v3.Encoding]) (map[string]any, []*errors.ValidationError) {
-	rawValues, err := url.ParseQuery(bodyString)
+	decodedValues, err := url.ParseQuery(bodyString)
 	if err != nil {
 		return nil, []*errors.ValidationError{errors.InvalidURLEncodedParsing("empty form-urlencoded context", bodyString)}
 	}
 
-	jsonMap := unflattenValues(rawValues)
+	jsonMap := unflattenValues(decodedValues)
+	rawWireMap := unflattenValues(helpers.ExtractRawQueryValues(bodyString))
 
 	var validationErrors []*errors.ValidationError
 
@@ -61,7 +62,13 @@ func TransformURLEncodedToSchemaJSON(bodyString string, schema *base.Schema, enc
 						val = newVal
 					}
 
-					validateEncodingRecursive(propName, val, allowReserved, &validationErrors, propSchema)
+					if shouldValidateAllowReserved(contentEncoding) {
+						rawVal := val
+						if wireVal, hasWire := rawWireMap[propName]; hasWire {
+							rawVal = splitRawArrayDelimiter(wireVal, contentEncoding, propSchema)
+						}
+						validateEncodingRecursive(propName, rawVal, allowReserved, &validationErrors, propSchema)
+					}
 				}
 			}
 		}
@@ -73,6 +80,56 @@ func TransformURLEncodedToSchemaJSON(bodyString string, schema *base.Schema, enc
 	}
 
 	return jsonMap, validationErrors
+}
+
+func shouldValidateAllowReserved(encoding *v3.Encoding) bool {
+	if encoding == nil {
+		return true
+	}
+	if encoding.AllowReserved {
+		return false
+	}
+	if encoding.Style != "" || encoding.Explode != nil {
+		return true
+	}
+	if encoding.ContentType != "" && !IsURLEncodedContentType(encoding.ContentType) && !strings.Contains(encoding.ContentType, "text/plain") {
+		return false
+	}
+	return true
+}
+
+func splitRawArrayDelimiter(rawVal any, encoding *v3.Encoding, schema *base.Schema) any {
+	if !isArraySchema(schema) {
+		return rawVal
+	}
+	strVal, ok := rawVal.(string)
+	if !ok {
+		return rawVal
+	}
+	style := helpers.Form
+	explode := true
+	if encoding != nil {
+		if encoding.Style != "" {
+			style = encoding.Style
+		}
+		if encoding.Explode != nil {
+			explode = *encoding.Explode
+		} else if style != helpers.Form {
+			explode = false
+		}
+	}
+	if explode {
+		return rawVal
+	}
+	switch style {
+	case helpers.Form:
+		return strings.Split(strVal, ",")
+	case helpers.SpaceDelimited:
+		return strings.Split(strVal, " ")
+	case helpers.PipeDelimited:
+		return strings.Split(strVal, "|")
+	}
+	return rawVal
 }
 
 func applyEncodingRules(data any, encoding *v3.Encoding, schema *base.Schema) (any, error) {
@@ -181,6 +238,11 @@ func buildDeepMap(root map[string]any, key string, value []string) {
 	}
 }
 
+func hasUnencodedReservedChar(v string) bool {
+	// '+' represents a space in application/x-www-form-urlencoded (literal '+' is '%2B').
+	return rxReserved.MatchString(strings.ReplaceAll(v, "+", " "))
+}
+
 func validateEncodingRecursive(path string, val any, allowReserved bool, errs *[]*errors.ValidationError, schema *base.Schema) {
 	if allowReserved {
 		return
@@ -188,7 +250,7 @@ func validateEncodingRecursive(path string, val any, allowReserved bool, errs *[
 
 	switch v := val.(type) {
 	case string:
-		if rxReserved.MatchString(v) {
+		if hasUnencodedReservedChar(v) {
 			*errs = append(*errs, errors.ReservedURLEncodedValue(schema, path, v))
 		}
 	case []any:
@@ -201,7 +263,7 @@ func validateEncodingRecursive(path string, val any, allowReserved bool, errs *[
 		}
 	case []string:
 		for i, item := range v {
-			if rxReserved.MatchString(item) {
+			if hasUnencodedReservedChar(item) {
 				*errs = append(*errs, errors.ReservedURLEncodedValue(schema, fmt.Sprintf("%s[%d]", path, i), item))
 			}
 		}
