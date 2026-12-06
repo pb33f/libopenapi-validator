@@ -418,7 +418,7 @@ type failingReader struct{}
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
 
 func TestDecoderReadFailures(t *testing.T) {
-	inputs := []Decoder{TextDecoder(), FormDecoder()}
+	inputs := []Decoder{JSONDecoder(), TextDecoder(), FormDecoder()}
 	for _, decoder := range inputs {
 		_, err := decoder.Decode(&DecodeInput{Body: failingReader{}})
 		assert.ErrorContains(t, err, "read failed")
