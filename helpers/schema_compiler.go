@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	gourl "net/url"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/pb33f/jsonschema/v6"
 
@@ -116,11 +120,12 @@ func NewCompiledSchemaWithVersion(name string, jsonSchema []byte, options *confi
 		return nil, fmt.Errorf("failed to unmarshal JSON schema: %w", err)
 	}
 
-	if err = compiler.AddResource(name, decodedSchema); err != nil {
+	resourceName := absoluteResourceName(name)
+	if err = compiler.AddResource(resourceName, decodedSchema); err != nil {
 		return nil, fmt.Errorf("failed to add resource to schema compiler: %w", err)
 	}
 
-	jsch, err := compiler.Compile(name)
+	jsch, err := compiler.Compile(resourceName)
 	if err != nil {
 		return nil, fmt.Errorf("JSON schema compile failed: %s", err.Error())
 	}
@@ -446,3 +451,36 @@ func transformTypeForCoercion(schemaType interface{}) interface{} {
 		return schemaType
 	}
 }
+
+// absoluteResourceName returns the file URL that the jsonschema compiler derives for a relative resource name. The
+// compiler derives it with filepath.Abs, which reads the working directory, in AddResource, in Compile and again
+// while compiling. Deriving it once here gives the compiler an absolute URL, so it reads the working directory once
+// per compile. Names with a scheme or a fragment, absolute paths, and names on js/wasm are returned unchanged.
+//
+// The name is also returned unchanged when the compiler would treat the derived URL differently from the name: when
+// the name is not a valid URL, or when the working directory holds a '#' or does not form a valid URL. The compiler
+// then derives the URL itself and reports any error exactly as it does for the name.
+func absoluteResourceName(name string) string {
+	if runtime.GOOS == "js" || name == "" || filepath.IsAbs(name) || strings.ContainsAny(name, ":#") {
+		return name
+	}
+	if _, err := gourl.Parse(name); err != nil {
+		return name
+	}
+	abs, err := absolutePath(name)
+	if err != nil {
+		return name
+	}
+	// a Windows path such as C:\dir has no leading slash; the compiler writes it as file:///C:/dir.
+	derived := "file:///" + strings.TrimPrefix(filepath.ToSlash(abs), "/")
+	if strings.Contains(derived, "#") {
+		return name
+	}
+	if _, err := gourl.Parse(derived); err != nil {
+		return name
+	}
+	return derived
+}
+
+// absolutePath is filepath.Abs; tests replace it to reach the error path.
+var absolutePath = filepath.Abs
