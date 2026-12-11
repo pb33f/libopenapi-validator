@@ -7,9 +7,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"unicode"
 
+	"github.com/pb33f/jsonschema/v6"
 	"github.com/pb33f/testify/assert"
 	"github.com/pb33f/testify/require"
 
@@ -1029,4 +1036,71 @@ func TestNewCompiledSchema_CustomFormatReplacesOpenAPIFormat(t *testing.T) {
 	compiled, err := NewCompiledSchema("custom", schema, options)
 	require.NoError(t, err)
 	assert.NoError(t, compiled.Validate(int64(math.MaxInt64)))
+}
+
+func TestNewCompiledSchema_DefaultSchemaURLLoader(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"type": "string"}`))
+	}))
+	defer server.Close()
+
+	path := filepath.Join(t.TempDir(), "name.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"type": "string"}`), 0o600))
+
+	schema := fmt.Appendf(nil, `{
+	  "type": "object",
+	  "properties": {
+	    "remote": { "$ref": %q },
+	    "file": { "$ref": %q }
+	  }
+	}`, server.URL+"/name.json", (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String())
+
+	compiled, err := NewCompiledSchema("schema", schema, config.NewValidationOptions())
+	require.NoError(t, err)
+	assert.NoError(t, compiled.Validate(map[string]any{"remote": "fish", "file": "fish"}))
+	assert.Error(t, compiled.Validate(map[string]any{"remote": 1}))
+	assert.Error(t, compiled.Validate(map[string]any{"file": 1}))
+	assert.Equal(t, int32(1), hits.Load())
+}
+
+func TestNewCompiledSchema_FileOnlySchemaURLLoader(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"type": "string"}`))
+	}))
+	defer server.Close()
+
+	path := filepath.Join(t.TempDir(), "name.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"type": "string"}`), 0o600))
+
+	options := config.NewValidationOptions(config.WithSchemaURLLoader(
+		jsonschema.SchemeURLLoader{"file": jsonschema.FileLoader{}},
+	))
+
+	fileSchema := fmt.Appendf(nil, `{
+	  "type": "object",
+	  "properties": {
+	    "file": { "$ref": %q }
+	  }
+	}`, (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String())
+
+	compiled, err := NewCompiledSchema("schema", fileSchema, options)
+	require.NoError(t, err)
+	assert.NoError(t, compiled.Validate(map[string]any{"file": "fish"}))
+	assert.Error(t, compiled.Validate(map[string]any{"file": 1}))
+
+	remoteSchema := fmt.Appendf(nil, `{
+	  "type": "object",
+	  "properties": {
+	    "remote": { "$ref": %q }
+	  }
+	}`, server.URL+"/name.json")
+
+	_, err = NewCompiledSchema("schema", remoteSchema, options)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), server.URL+"/name.json")
+	assert.Zero(t, hits.Load())
 }

@@ -79,6 +79,7 @@ type ValidationOptions struct {
 	OpenAPIMode                   bool // Enable OpenAPI-specific vocabulary validation
 	AllowScalarCoercion           bool // Enable string->boolean/number coercion
 	Formats                       map[string]func(v any) error
+	SchemaURLLoader               jsonschema.URLLoader      // Optional loader for external $ref/$schema URLs
 	SchemaCache                   cache.SchemaCache         // Optional cache for compiled schemas
 	SchemaResourceCache           cache.SchemaResourceCache // Optional cache for rendered document-level schema resources
 	PathTree                      radix.PathLookup          // O(k) path lookup via radix tree (built automatically)
@@ -167,6 +168,7 @@ func (o *ValidationOptions) Release() {
 	o.ContentParameterDecoder = nil
 	o.ValidateContentParameters = false
 	o.Formats = nil
+	o.SchemaURLLoader = nil
 	o.SchemaCache = nil
 	o.SchemaResourceCache = nil
 	o.PathTree = nil
@@ -206,6 +208,7 @@ func WithExistingOpts(options *ValidationOptions) Option {
 			o.OpenAPIMode = options.OpenAPIMode
 			o.AllowScalarCoercion = options.AllowScalarCoercion
 			o.Formats = options.Formats
+			o.SchemaURLLoader = options.SchemaURLLoader
 			o.SchemaCache = options.SchemaCache
 			o.SchemaResourceCache = options.SchemaResourceCache
 			o.PathTree = options.PathTree
@@ -253,6 +256,20 @@ func WithRegexEngine(engine jsonschema.RegexpEngine) Option {
 func WithRegexCache(regexCache RegexCache) Option {
 	return func(o *ValidationOptions) {
 		o.RegexCache = regexCache
+	}
+}
+
+// WithSchemaURLLoader sets the loader used while compiling JSON Schemas to fetch external resources:
+// $ref targets and $schema metaschemas that are neither part of the schema being compiled nor one of
+// the bundled JSON Schema drafts. Use it to allow-list schemes or hosts, or to serve resources from memory.
+// For example, to allow local files only:
+//
+//	config.WithSchemaURLLoader(jsonschema.SchemeURLLoader{"file": jsonschema.FileLoader{}})
+//
+// If not set, the default loader is used which reads file, http and https URLs.
+func WithSchemaURLLoader(loader jsonschema.URLLoader) Option {
+	return func(o *ValidationOptions) {
+		o.SchemaURLLoader = loader
 	}
 }
 

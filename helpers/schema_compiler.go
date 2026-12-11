@@ -25,6 +25,10 @@ func ConfigureCompiler(c *jsonschema.Compiler, o *config.ValidationOptions) {
 	// nil is the default so this is OK.
 	c.UseRegexpEngine(o.RegexEngine)
 
+	if o.SchemaURLLoader != nil {
+		c.UseLoader(o.SchemaURLLoader)
+	}
+
 	if o.FormatAssertions {
 		c.AssertFormat()
 		for _, format := range openAPIFormats {
@@ -107,7 +111,7 @@ func NewCompiledSchema(name string, jsonSchema []byte, o *config.ValidationOptio
 func NewCompiledSchemaWithVersion(name string, jsonSchema []byte, options *config.ValidationOptions, version float32) (*jsonschema.Schema, error) {
 	compiler := NewCompilerWithOptions(options)
 	compiler.UseLoader(NewCompilerLoader())
-
+	configureURLLoaderCompiler(compiler, options)
 	configureOpenAPICompiler(compiler, options, version)
 	jsonSchema = prepareSchemaForVersion(jsonSchema, options, version)
 
@@ -138,6 +142,7 @@ func NewCompiledSchemaResourcesWithVersion(
 ) (*jsonschema.Schema, error) {
 	compiler := NewCompilerWithOptions(options)
 	compiler.UseLoader(NewCompilerLoader())
+	configureURLLoaderCompiler(compiler, options)
 	configureOpenAPICompiler(compiler, options, version)
 
 	resourceNames := make([]string, 0, len(resources))
@@ -164,6 +169,14 @@ func NewCompiledSchemaResourcesWithVersion(
 	}
 
 	return jsch, nil
+}
+
+func configureURLLoaderCompiler(compiler *jsonschema.Compiler, options *config.ValidationOptions) {
+	if options == nil || options.SchemaURLLoader == nil {
+		return
+	}
+
+	compiler.UseLoader(options.SchemaURLLoader)
 }
 
 func configureOpenAPICompiler(compiler *jsonschema.Compiler, options *config.ValidationOptions, version float32) {
