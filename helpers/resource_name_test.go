@@ -1,10 +1,11 @@
-// Copyright 2026 Princess Beef Heavy Industries / Dave Shanley
+// Copyright 2023-2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package helpers
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/pb33f/jsonschema/v6"
@@ -38,4 +39,12 @@ func TestAbsoluteResourceName_LeavesQualifiedNamesUnchanged(t *testing.T) {
 	assert.Contains(t, abs, "file://")
 	path := abs[len("file://"):]
 	assert.Equal(t, path, absoluteResourceName(path), "an absolute path is returned unchanged")
+}
+
+// When the working directory cannot be read, the name is passed through and the compiler reports the problem.
+func TestAbsoluteResourceName_KeepsNameWhenPathFails(t *testing.T) {
+	original := absolutePath
+	absolutePath = func(string) (string, error) { return "", errors.New("no working directory") }
+	defer func() { absolutePath = original }()
+	assert.Equal(t, "schema.json", absoluteResourceName("schema.json"))
 }

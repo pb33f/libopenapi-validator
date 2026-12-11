@@ -459,12 +459,13 @@ func absoluteResourceName(name string) string {
 	if runtime.GOOS == "js" || name == "" || filepath.IsAbs(name) || strings.ContainsAny(name, ":#") {
 		return name
 	}
-	abs, err := filepath.Abs(name)
+	abs, err := absolutePath(name)
 	if err != nil {
 		return name
 	}
-	if !strings.HasPrefix(abs, "/") {
-		abs = "/" + abs
-	}
-	return "file://" + filepath.ToSlash(abs)
+	// a Windows path such as C:\dir has no leading slash; the compiler writes it as file:///C:/dir.
+	return "file:///" + strings.TrimPrefix(filepath.ToSlash(abs), "/")
 }
+
+// absolutePath is filepath.Abs; tests replace it to reach the error path.
+var absolutePath = filepath.Abs
