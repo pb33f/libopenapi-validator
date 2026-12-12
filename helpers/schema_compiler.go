@@ -471,8 +471,12 @@ func absoluteResourceName(name string) string {
 	if err != nil {
 		return name
 	}
-	// a Windows path such as C:\dir has no leading slash; the compiler writes it as file:///C:/dir.
-	derived := "file:///" + strings.TrimPrefix(filepath.ToSlash(abs), "/")
+	// The compiler chooses the prefix before converting Windows UNC separators.
+	prefix := "file://"
+	if !strings.HasPrefix(abs, "/") {
+		prefix = "file:///"
+	}
+	derived := prefix + filepath.ToSlash(abs)
 	if strings.Contains(derived, "#") {
 		return name
 	}
