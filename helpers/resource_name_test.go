@@ -43,6 +43,16 @@ func TestAbsoluteResourceName_LeavesQualifiedNamesUnchanged(t *testing.T) {
 	assert.Equal(t, path, absoluteResourceName(path), "an absolute path is returned unchanged")
 }
 
+func TestAbsoluteResourceName_NetworkShare(t *testing.T) {
+	const path = `\\server\share\dir\schema.json`
+	original := absolutePath
+	absolutePath = func(string) (string, error) { return path, nil }
+	t.Cleanup(func() { absolutePath = original })
+
+	// On Windows the two separators after file:/// identify the network share.
+	assert.Equal(t, "file:///"+filepath.ToSlash(path), absoluteResourceName("schema.json"))
+}
+
 // When the working directory cannot be read, the name is passed through and the compiler reports the problem.
 func TestAbsoluteResourceName_KeepsNameWhenPathFails(t *testing.T) {
 	original := absolutePath
