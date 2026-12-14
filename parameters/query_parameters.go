@@ -18,6 +18,7 @@ import (
 
 	"github.com/pb33f/libopenapi-validator/errors"
 	"github.com/pb33f/libopenapi-validator/helpers"
+	operations "github.com/pb33f/libopenapi-validator/internal/operation"
 	"github.com/pb33f/libopenapi-validator/paths"
 	"github.com/pb33f/libopenapi-validator/strict"
 )
@@ -93,8 +94,7 @@ func (v *paramValidator) ValidateQueryParamsWithPathItem(request *http.Request, 
 		}
 	}
 
-	// Get operation from request method (lowercase for JSON Pointer)
-	operation := strings.ToLower(request.Method)
+	operation := operations.Path(pathItem, request.Method)
 
 	// look through the params for the query key
 doneLooking:

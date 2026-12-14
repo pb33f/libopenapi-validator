@@ -17,6 +17,7 @@ import (
 
 	"github.com/pb33f/libopenapi-validator/errors"
 	"github.com/pb33f/libopenapi-validator/helpers"
+	operations "github.com/pb33f/libopenapi-validator/internal/operation"
 	"github.com/pb33f/libopenapi-validator/paths"
 	"github.com/pb33f/libopenapi-validator/strict"
 )
@@ -48,7 +49,7 @@ func (v *paramValidator) ValidateHeaderParamsWithPathItem(request *http.Request,
 
 	validationErrors := v.validateContentParameters(request, pathItem, pathValue, helpers.Header)
 	seenHeaders := make(map[string]bool)
-	operation := strings.ToLower(request.Method)
+	operation := operations.Path(pathItem, request.Method)
 	for _, p := range params {
 		if p.In == helpers.Header {
 

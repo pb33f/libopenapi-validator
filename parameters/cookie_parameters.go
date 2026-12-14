@@ -16,6 +16,7 @@ import (
 
 	"github.com/pb33f/libopenapi-validator/errors"
 	"github.com/pb33f/libopenapi-validator/helpers"
+	operations "github.com/pb33f/libopenapi-validator/internal/operation"
 	"github.com/pb33f/libopenapi-validator/paths"
 	"github.com/pb33f/libopenapi-validator/strict"
 )
@@ -45,7 +46,7 @@ func (v *paramValidator) ValidateCookieParamsWithPathItem(request *http.Request,
 	// extract params for the operation
 	params := helpers.ExtractParamsForOperation(request, pathItem)
 	validationErrors := v.validateContentParameters(request, pathItem, pathValue, helpers.Cookie)
-	operation := strings.ToLower(request.Method)
+	operation := operations.Path(pathItem, request.Method)
 
 	// build a map of cookies from the request for efficient lookup
 	cookieMap := make(map[string]*http.Cookie)

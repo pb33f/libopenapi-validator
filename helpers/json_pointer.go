@@ -1,4 +1,4 @@
-// Copyright 2026 Princess B33f Heavy Industries / Dave Shanley
+// Copyright 2023-2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package helpers
@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/go-openapi/jsonpointer"
+
+	"github.com/pb33f/libopenapi-validator/internal/operation"
 )
 
 // EscapeJSONPointerSegment escapes a single segment for use in a JSON Pointer (RFC 6901).
@@ -24,7 +26,7 @@ func EscapeJSONPointerSegment(segment string) string {
 func ConstructParameterJSONPointer(pathTemplate, method, paramName, keyword string) string {
 	escapedPath := EscapeJSONPointerSegment(pathTemplate)
 	escapedPath = strings.TrimPrefix(escapedPath, "~1") // Remove leading slash encoding
-	method = strings.ToLower(method)
+	method = operation.NormalizePath(method)
 	return fmt.Sprintf("/paths/%s/%s/parameters/%s/schema/%s", escapedPath, method, paramName, keyword)
 }
 
@@ -35,6 +37,6 @@ func ConstructParameterJSONPointer(pathTemplate, method, paramName, keyword stri
 func ConstructResponseHeaderJSONPointer(pathTemplate, method, statusCode, headerName, keyword string) string {
 	escapedPath := EscapeJSONPointerSegment(pathTemplate)
 	escapedPath = strings.TrimPrefix(escapedPath, "~1") // Remove leading slash encoding
-	method = strings.ToLower(method)
+	method = operation.NormalizePath(method)
 	return fmt.Sprintf("/paths/%s/%s/responses/%s/headers/%s/%s", escapedPath, method, statusCode, headerName, keyword)
 }

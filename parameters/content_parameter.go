@@ -18,6 +18,7 @@ import (
 	"github.com/pb33f/libopenapi-validator/config"
 	"github.com/pb33f/libopenapi-validator/errors"
 	"github.com/pb33f/libopenapi-validator/helpers"
+	operations "github.com/pb33f/libopenapi-validator/internal/operation"
 	"github.com/pb33f/libopenapi-validator/internal/requeststate"
 )
 
@@ -79,7 +80,7 @@ func (v *paramValidator) validateContentParameters(request *http.Request, pathIt
 		}
 		validationErrors = append(validationErrors, ValidateSingleParameterSchema(
 			schema, value, parameterLocationLabel(location)+" parameter", "The "+location+" parameter", parameter.Name,
-			helpers.ParameterValidation, parameterSubtype(location), v.options, pathValue, strings.ToLower(request.Method),
+			helpers.ParameterValidation, parameterSubtype(location), v.options, pathValue, operations.Path(pathItem, request.Method),
 		)...)
 	}
 	errors.PopulateValidationErrors(validationErrors, request, pathValue)

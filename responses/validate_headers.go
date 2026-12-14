@@ -19,6 +19,7 @@ import (
 	"github.com/pb33f/libopenapi-validator/config"
 	"github.com/pb33f/libopenapi-validator/errors"
 	"github.com/pb33f/libopenapi-validator/helpers"
+	"github.com/pb33f/libopenapi-validator/internal/operation"
 	"github.com/pb33f/libopenapi-validator/parameters"
 	"github.com/pb33f/libopenapi-validator/strict"
 )
@@ -32,7 +33,7 @@ func ValidateResponseHeaders(
 	statusCode string,
 	opts ...config.Option,
 ) (bool, []*errors.ValidationError) {
-	return validateResponseHeaders(request, response, headers, pathTemplate, statusCode,
+	return validateResponseHeaders(request, response, headers, pathTemplate, statusCode, nil,
 		config.NewValidationOptions(opts...))
 }
 
@@ -42,6 +43,7 @@ func validateResponseHeaders(
 	headers *orderedmap.Map[string, *v3.Header],
 	pathTemplate string,
 	statusCode string,
+	pathItem *v3.PathItem,
 	options *config.ValidationOptions,
 ) (bool, []*errors.ValidationError) {
 	// locate headers
@@ -74,7 +76,7 @@ func validateResponseHeaders(
 		header := pair.Value()
 		if header.Required && !ignoredResponseHeader(name) {
 			if _, ok := locatedHeaders[strings.ToLower(name)]; !ok {
-				keywordLocation := helpers.ConstructResponseHeaderJSONPointer(pathTemplate, request.Method, statusCode, name, "required")
+				keywordLocation := helpers.ConstructResponseHeaderJSONPointer(pathTemplate, operation.Path(pathItem, request.Method), statusCode, name, "required")
 
 				specLine, specCol := 1, 0
 				if low := header.GoLow(); low != nil && low.KeyNode != nil {
