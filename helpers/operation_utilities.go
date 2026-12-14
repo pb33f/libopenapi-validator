@@ -1,4 +1,4 @@
-// Copyright 2023 Princess B33f Heavy Industries / Dave Shanley
+// Copyright 2023-2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package helpers
@@ -7,45 +7,15 @@ import (
 	"mime"
 	"net/http"
 
-	"github.com/pb33f/libopenapi/datamodel/high/v3"
+	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
+
+	"github.com/pb33f/libopenapi-validator/internal/operation"
 )
 
-// ExtractOperation extracts the operation from the path item based on the request method. If there is no
-// matching operation found, then nil is returned.
-//
-// HEAD requests fall back to the get operation, matching router behavior.
-// QUERY (OpenAPI 3.2) and methods declared under additionalOperations are
-// resolved as well.
+// ExtractOperation selects the request's operation using the router's method
+// rules, including HEAD fallback, QUERY and additional operations.
 func ExtractOperation(request *http.Request, item *v3.PathItem) *v3.Operation {
-	switch request.Method {
-	case http.MethodGet:
-		return item.Get
-	case http.MethodPost:
-		return item.Post
-	case http.MethodPut:
-		return item.Put
-	case http.MethodDelete:
-		return item.Delete
-	case http.MethodOptions:
-		return item.Options
-	case http.MethodHead:
-		if item.Head != nil {
-			return item.Head
-		}
-		return item.Get
-	case http.MethodPatch:
-		return item.Patch
-	case http.MethodTrace:
-		return item.Trace
-	case "QUERY":
-		return item.Query
-	}
-	if item.AdditionalOperations != nil {
-		if additional, found := item.AdditionalOperations.Get(request.Method); found {
-			return additional
-		}
-	}
-	return nil
+	return operation.ForMethod(item, request.Method)
 }
 
 // ExtractContentType extracts the content type from the request header. First return argument is the content type

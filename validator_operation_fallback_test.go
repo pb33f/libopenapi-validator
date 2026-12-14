@@ -5,125 +5,61 @@ package validator
 
 import (
 	"net/http"
-	"strings"
+	"net/http/httptest"
 	"testing"
 
-	"github.com/pb33f/libopenapi"
 	"github.com/pb33f/testify/require"
 )
 
-// These tests cover the operation resolution gaps flagged in the PR 340
-// review: HEAD requests fall back to get, and QUERY (OpenAPI 3.2) plus
-// additionalOperations methods resolve to their own operations. The
-// operation level parameters now take part in validation.
-
-func TestHEADRequestOnGetOnlyPathValidatesGetParameters(t *testing.T) {
-	spec := `openapi: 3.1.0
-info:
-  title: claims
-  version: 1.0.0
+func TestOperationParameterResolution(t *testing.T) {
+	const spec = `openapi: 3.2.0
+info: {title: operations, version: 1.0.0}
 paths:
   /reports:
     get:
       parameters:
-        - name: limit
-          in: query
-          required: true
-          schema:
-            type: integer
-      responses:
-        '200':
-          description: ok
-`
-	doc, err := libopenapi.NewDocument([]byte(spec))
-	require.NoError(t, err)
-
-	v, errs := NewValidator(doc)
-	require.Empty(t, errs)
-	t.Cleanup(v.Release)
-
-	request, err := http.NewRequest(http.MethodHead, "https://things.com/reports", nil)
-	require.NoError(t, err)
-
-	// HEAD is validated as the get operation, so its required query
-	// parameter is checked: the request without limit fails.
-	valid, validationErrors := v.ValidateHttpRequestSync(request)
-	require.False(t, valid, "expected HEAD to validate as the get operation")
-	found := false
-	for _, e := range validationErrors {
-		if strings.Contains(e.Error(), "limit") {
-			found = true
-		}
-	}
-	require.True(t, found, "expected a missing limit parameter error, got %v", validationErrors)
-}
-
-func TestQueryOperationValidatesItsParameters(t *testing.T) {
-	spec := `openapi: 3.2.0
-info:
-  title: claims
-  version: 1.0.0
-paths:
+        - {name: limit, in: query, required: true, schema: {type: integer}}
+        - {name: X-Report, in: header, required: true, schema: {type: string}}
+      responses: {"200": {description: OK}}
   /search:
     query:
       parameters:
-        - name: limit
-          in: query
-          required: true
-          schema:
-            type: integer
-      responses:
-        '200':
-          description: ok
-`
-	doc, err := libopenapi.NewDocument([]byte(spec))
-	require.NoError(t, err)
-
-	v, errs := NewValidator(doc)
-	require.Empty(t, errs)
-	t.Cleanup(v.Release)
-
-	request, err := http.NewRequest("QUERY", "https://things.com/search", nil)
-	require.NoError(t, err)
-
-	// the query operation resolves and its required query parameter is
-	// checked: the request without limit fails validation.
-	valid, validationErrors := v.ValidateHttpRequestSync(request)
-	require.False(t, valid, "expected the query operation's required parameter to be enforced")
-	require.NotEmpty(t, validationErrors)
-}
-
-func TestAdditionalOperationValidatesItsParameters(t *testing.T) {
-	spec := `openapi: 3.2.0
-info:
-  title: claims
-  version: 1.0.0
-paths:
-  /search:
+        - {name: limit, in: query, required: true, schema: {type: integer}}
+      responses: {"200": {description: OK}}
     additionalOperations:
       CUSTOM:
         parameters:
-          - name: range
-            in: query
-            required: true
-            schema:
-              type: string
-        responses:
-          '200':
-            description: ok
-`
-	doc, err := libopenapi.NewDocument([]byte(spec))
-	require.NoError(t, err)
-
-	v, errs := NewValidator(doc)
-	require.Empty(t, errs)
+          - {name: range, in: query, required: true, schema: {type: string}}
+        responses: {"200": {description: OK}}`
+	v := parityValidator(t, spec)
 	t.Cleanup(v.Release)
-
-	request, err := http.NewRequest("CUSTOM", "https://things.com/search", nil)
-	require.NoError(t, err)
-
-	// the custom method's operation resolves and its required query
-	// parameter is checked: the request without range fails validation.
-	_, validationErrors := v.ValidateHttpRequestSync(request)
-	require.NotEmpty(t, validationErrors, "expected the custom method's required parameter to be enforced")
+	for _, tc := range []struct {
+		method, path, query, header, missing string
+	}{
+		{http.MethodHead, "/reports", "", "weekly", "limit"},
+		{http.MethodHead, "/reports", "?limit=1", "", "X-Report"},
+		{http.MethodHead, "/reports", "?limit=1", "weekly", ""},
+		{"QUERY", "/search", "", "", "limit"},
+		{"QUERY", "/search", "?limit=1", "", ""},
+		{"CUSTOM", "/search", "", "", "range"},
+		{"CUSTOM", "/search", "?range=last", "", ""},
+		{"custom", "/search", "", "", "range"},
+		{"custom", "/search", "?range=last", "", ""},
+	} {
+		t.Run(tc.method+" "+tc.path+" "+tc.missing, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path+tc.query, nil)
+			if tc.header != "" {
+				req.Header.Set("X-Report", tc.header)
+			}
+			valid, errs := v.ValidateHttpRequestSync(req)
+			if tc.missing == "" {
+				require.Empty(t, errs)
+				require.True(t, valid)
+				return
+			}
+			require.False(t, valid)
+			require.Len(t, errs, 1)
+			require.Equal(t, tc.missing, errs[0].ParameterName)
+		})
+	}
 }

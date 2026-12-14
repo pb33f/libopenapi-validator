@@ -61,7 +61,10 @@ func (v *paramValidator) ValidateQueryParamsWithPathItem(request *http.Request, 
 		}
 	}
 
-	rawQueryValues := helpers.ExtractRawQueryValues(request.URL.RawQuery)
+	var rawQueryValues map[string][]string
+	if request.URL.RawQuery != "" {
+		rawQueryValues = helpers.ExtractRawQueryValues(request.URL.RawQuery)
+	}
 
 	for qKey, qVal := range request.URL.Query() {
 		// check if the query key exactly matches a spec parameter name (e.g., "match[]")
