@@ -93,13 +93,6 @@ func NewValidatorFromV3Model(m *v3.Document, opts ...config.Option) Validator {
 	options := config.NewValidationOptions(opts...)
 	bodycodec.Apply(options)
 
-	// Default to a per-validator regex cache: compiled path regexes live for
-	// the life of the validator and Release drops them with it. A cache
-	// supplied through config.WithRegexCache is shared instead.
-	if options.RegexCache == nil {
-		options.RegexCache = &sync.Map{}
-	}
-
 	// Build radix tree for O(k) path lookup (where k = path depth)
 	// Skip if path tree is disabled or a custom tree was provided
 	if options.PathTree == nil && !options.IsPathTreeDisabled() {
@@ -124,6 +117,13 @@ func NewValidatorFromV3Model(m *v3.Document, opts ...config.Option) Validator {
 	warmSchemaCaches(m, options)
 
 	v := &validator{options: options, v3Model: m, router: routeFinder}
+
+	// The router already stores compiled routes. Only share full routes when
+	// the caller supplies a cache. The default cache holds path segments.
+	if options.RegexCache == nil {
+		v.ownedRegexCache = &sync.Map{}
+		options.RegexCache = v.ownedRegexCache
+	}
 
 	// create a new parameter validator
 	v.paramValidator = parameters.NewParameterValidator(m, config.WithExistingOpts(options))
@@ -208,6 +208,10 @@ func (v *validator) Release() {
 	releaseIfSupported(v.paramValidator)
 	releaseIfSupported(v.requestValidator)
 	releaseIfSupported(v.responseValidator)
+	if v.ownedRegexCache != nil {
+		v.ownedRegexCache.Clear()
+		v.ownedRegexCache = nil
+	}
 	if v.options != nil {
 		v.options.Release()
 		v.options = nil
@@ -514,6 +518,7 @@ func (v *validator) validateHttpRequestSyncWithPathItem(request *http.Request, p
 }
 
 type validator struct {
+	ownedRegexCache   *sync.Map
 	options           *config.ValidationOptions
 	v3Model           *v3.Document
 	document          libopenapi.Document

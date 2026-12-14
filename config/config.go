@@ -19,10 +19,8 @@ import (
 	"github.com/pb33f/libopenapi-validator/router"
 )
 
-// RegexCache can be set to enable compiled regex caching.
-// It can be just a sync.Map, or a custom implementation with possible cleanup.
-//
-// Be aware that the cache should be thread safe
+// RegexCache stores compiled path expressions. Implementations must be safe
+// for concurrent use. A *sync.Map satisfies this interface.
 type RegexCache interface {
 	Load(key any) (value any, ok bool) // Get a compiled regex from the cache
 	Store(key, value any)              // Set a compiled regex to the cache
@@ -66,7 +64,7 @@ type ContentParameterInput struct {
 // Generally fluent With... style functions are used to establish the desired behavior.
 type ValidationOptions struct {
 	RegexEngine        jsonschema.RegexpEngine
-	RegexCache         RegexCache // Enable compiled regex caching
+	RegexCache         RegexCache // Optional shared cache for compiled path expressions
 	FormatAssertions   bool
 	ContentAssertions  bool
 	SecurityValidation bool
@@ -159,11 +157,6 @@ func (o *ValidationOptions) Release() {
 		releaseIfSupported(o.SchemaCache)
 		releaseIfSupported(o.SchemaResourceCache)
 		releaseIfSupported(o.PathTree)
-		// the default per-validator regex cache is owned by these options;
-		// empty it so a Release frees the compiled regexes eagerly.
-		if cache, ok := o.RegexCache.(interface{ Clear() }); ok {
-			cache.Clear()
-		}
 	}
 
 	o.RegexEngine = nil
@@ -253,8 +246,8 @@ func WithRegexEngine(engine jsonschema.RegexpEngine) Option {
 	}
 }
 
-// WithRegexCache assigns a cache for compiled regular expressions.
-// A sync.Map should be sufficient for most use cases. It does not implement any cleanup
+// WithRegexCache supplies a caller-owned cache. Validators share it and never
+// clear it on Release. By default each high-level validator caches its own path segments.
 func WithRegexCache(regexCache RegexCache) Option {
 	return func(o *ValidationOptions) {
 		o.RegexCache = regexCache

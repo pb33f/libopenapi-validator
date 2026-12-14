@@ -79,12 +79,9 @@ func NewParameterValidator(document *v3.Document, opts ...config.Option) Paramet
 }
 
 type paramValidator struct {
-	options  *config.ValidationOptions
-	document *v3.Document
-	// braceIdxCache stores the brace indices of path templates seen by this
-	// validator. Entries live for the life of the validator and die with it,
-	// so Release needs no explicit clear.
-	braceIdxCache sync.Map
+	options       *config.ValidationOptions
+	document      *v3.Document
+	braceIdxCache sync.Map // Template segment to immutable brace offsets.
 }
 
 // braceIndicesFor returns the brace indices of a path template, cached for
@@ -97,8 +94,8 @@ func (p *paramValidator) braceIndicesFor(template string) ([]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.braceIdxCache.LoadOrStore(template, idxs)
-	return idxs, nil
+	stored, _ := p.braceIdxCache.LoadOrStore(template, idxs)
+	return stored.([]int), nil
 }
 
 func (p *paramValidator) Release() {
@@ -109,5 +106,6 @@ func (p *paramValidator) Release() {
 		p.options.Release()
 		p.options = nil
 	}
+	p.braceIdxCache.Clear()
 	p.document = nil
 }

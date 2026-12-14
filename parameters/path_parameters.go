@@ -64,13 +64,6 @@ func (v *paramValidator) ValidatePathParamsWithPathItem(request *http.Request, p
 	params := helpers.ExtractParamsForOperation(request, pathItem)
 	validationErrors := v.validateContentParameters(request, pathItem, pathValue, helpers.Path)
 
-	// the default regex cache is a *sync.Map: calling it concretely keeps
-	// the template key off the heap on every lookup. A custom cache keeps
-	// the interface path.
-	var syncRegexCache *sync.Map
-	if v.options != nil {
-		syncRegexCache, _ = v.options.RegexCache.(*sync.Map)
-	}
 	for _, p := range params {
 		if p.In == helpers.Path && p.Schema != nil {
 			// a mismatch in segment counts means the submitted path cannot be
@@ -82,97 +75,31 @@ func (v *paramValidator) ValidatePathParamsWithPathItem(request *http.Request, p
 				continue
 			}
 
-			// var paramTemplate string
-			for x := range pathSegments {
-				var rgx *regexp.Regexp
-
-				if syncRegexCache != nil {
-					if cachedRegex, found := syncRegexCache.Load(pathSegments[x]); found {
-						rgx = cachedRegex.(*regexp.Regexp)
-					}
-				} else if v.options != nil && v.options.RegexCache != nil {
-					if cachedRegex, found := v.options.RegexCache.Load(pathSegments[x]); found {
-						rgx = cachedRegex.(*regexp.Regexp)
-					}
-				}
-
-				if rgx == nil {
-
-					r, err := helpers.GetRegexForPath(pathSegments[x])
-					if err != nil {
-						continue
-					}
-
-					rgx = r
-
-					switch {
-					case syncRegexCache != nil:
-						syncRegexCache.Store(pathSegments[x], r)
-					case v.options != nil && v.options.RegexCache != nil:
-						v.options.RegexCache.Store(pathSegments[x], r)
-					}
-				}
-
-				matches := rgx.FindStringSubmatch(submittedSegments[x])
-				if matches == nil {
-					// the submitted segment doesn't satisfy this template
-					// segment's regex. only flag the current outer-loop
-					// parameter as missing if this template segment is
-					// actually the one that declares it; otherwise the
-					// failure belongs to a different parameter and we leave
-					// it for that parameter's iteration to report.
-					if segmentReferencesParam(pathSegments[x], p.Name) {
-						validationErrors = append(validationErrors,
-							errors.PathParameterMissing(p, pathValue, request.URL.Path))
-						break
-					}
+			for x, segment := range pathSegments {
+				// Literal segments cannot contribute parameter values.
+				if !strings.Contains(segment, "{") {
 					continue
 				}
-				matches = matches[1:]
-
-				// Check if it is well-formed.
-				idxs, errBraces := v.braceIndicesFor(pathSegments[x])
-				if errBraces != nil {
+				idxs, err := v.braceIndicesFor(segment)
+				if err != nil {
 					continue
 				}
-
-				idx := 0
-
-				for _, match := range matches {
-
-					isMatrix := false
-					isLabel := false
-					// isExplode := false
-					isSimple := true
-					paramTemplate := pathSegments[x][idxs[idx]+1 : idxs[idx+1]-1]
-					idx += 2 // move to the next brace pair
-					paramName := paramTemplate
-
-					// check for an asterisk on the end of the parameter (explode)
-					if strings.HasSuffix(paramTemplate, helpers.Asterisk) {
-						// isExplode = true
-						paramName = paramTemplate[:len(paramTemplate)-1]
-					}
-					if strings.HasPrefix(paramTemplate, helpers.Period) {
-						isLabel = true
-						isSimple = false
-						paramName = paramName[1:]
-					}
-					if strings.HasPrefix(paramTemplate, helpers.SemiColon) {
-						isMatrix = true
-						isSimple = false
-						paramName = paramName[1:]
-					}
-
-					// does this param name match the current path segment param name
+				for i := 0; i < len(idxs); i += 2 {
+					paramName, isLabel, isMatrix := pathParameterName(segment[idxs[i]+1 : idxs[i+1]-1])
 					if paramName != p.Name {
 						continue
 					}
-
-					paramValue := match
-
-					// URL decode the parameter value before validation
-					decodedParamValue, _ := url.PathUnescape(paramValue)
+					var matches []string
+					if rgx, err := v.segmentRegex(segment); err == nil {
+						matches = rgx.FindStringSubmatch(submittedSegments[x])
+					}
+					// A custom expression must supply one capture per parameter.
+					if len(matches) != 1+len(idxs)/2 {
+						validationErrors = append(validationErrors, errors.PathParameterMissing(p, pathValue, request.URL.Path))
+						break
+					}
+					isSimple := !isLabel && !isMatrix
+					decodedParamValue, _ := url.PathUnescape(matches[1+i/2])
 
 					if decodedParamValue == "" {
 						// Mandatory path parameter cannot be empty
@@ -425,41 +352,46 @@ func (v *paramValidator) ValidatePathParamsWithPathItem(request *http.Request, p
 	return true, nil
 }
 
-// segmentReferencesParam reports whether the given path template segment
-// (e.g. "{id:[0-9]+}" or "items.{id}.json") contains a brace-pair whose
-// parameter name matches the supplied name. It is used to attribute a
-// regex no-match failure to the correct parameter on multi-param routes.
-func segmentReferencesParam(segment, name string) bool {
-	idxs, err := helpers.BraceIndices(segment)
-	if err != nil || len(idxs) < 2 {
-		return false
+// pathParameterName separates the parameter and its style from a pattern constraint.
+func pathParameterName(template string) (name string, label, matrix bool) {
+	name, _, _ = strings.Cut(template, ":")
+	name = strings.TrimSuffix(name, helpers.Asterisk)
+	if rest, ok := strings.CutPrefix(name, helpers.Period); ok {
+		return rest, true, false
 	}
-	for i := 0; i+1 < len(idxs); i += 2 {
-		raw := segment[idxs[i]+1 : idxs[i+1]-1]
-		// strip explode suffix
-		if strings.HasSuffix(raw, helpers.Asterisk) {
-			raw = raw[:len(raw)-1]
-		}
-		// strip label/matrix prefix
-		if strings.HasPrefix(raw, helpers.Period) || strings.HasPrefix(raw, helpers.SemiColon) {
-			raw = raw[1:]
-		}
-		// drop any constraining regex `name:pattern`
-		if colon := strings.Index(raw, ":"); colon >= 0 {
-			raw = raw[:colon]
-		}
-		if raw == name {
-			return true
+	name, matrix = strings.CutPrefix(name, helpers.SemiColon)
+	return name, false, matrix
+}
+
+// segmentRegex uses the concrete sync.Map on the default path so a hit
+// does not allocate an interface key on the heap.
+func (v *paramValidator) segmentRegex(segment string) (*regexp.Regexp, error) {
+	if v.options == nil || v.options.RegexCache == nil {
+		return helpers.GetRegexForPath(segment)
+	}
+	cache := v.options.RegexCache
+	var cached any
+	var found bool
+	if m, ok := cache.(*sync.Map); ok {
+		cached, found = m.Load(segment)
+	} else {
+		cached, found = cache.Load(segment)
+	}
+	if found {
+		if compiled, ok := cached.(*regexp.Regexp); ok && compiled != nil {
+			return compiled, nil
 		}
 	}
-	return false
+	rgx, err := helpers.GetRegexForPath(segment)
+	if err == nil {
+		cache.Store(segment, rgx)
+	}
+	return rgx, err
 }
 
 // nonEmptyPathSegments splits a path on "/" and drops empty segments, so that
 // leading, trailing, or repeated slashes do not introduce empty entries that
 // would shift index alignment between submitted and template segments.
-// One pass with an iterator: strings.Split would allocate the raw slice and
-// copy the non-empty entries into a second slice.
 func nonEmptyPathSegments(path string) []string {
 	segments := make([]string, 0, strings.Count(path, helpers.Slash)+1)
 	for segment := range strings.SplitSeq(path, helpers.Slash) {

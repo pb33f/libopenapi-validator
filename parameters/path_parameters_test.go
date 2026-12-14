@@ -1,4 +1,4 @@
-// Copyright 2023 Princess B33f Heavy Industries / Dave Shanley
+// Copyright 2023-2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package parameters
@@ -2301,9 +2301,9 @@ paths:
 	pathItem, _, foundPath := paths.FindPath(request, &m.Model, nil)
 	v.ValidatePathParamsWithPathItem(request, pathItem, foundPath)
 
-	// Only "{burgerId}" regex was cached
-	assert.EqualValues(t, 2, cache.storeCount) // Stores "burgers" and "locate" regex
-	assert.EqualValues(t, 2, cache.missCount)
+	// Only the parameter segment requires a lookup. Literal segments do not.
+	assert.Zero(t, cache.storeCount)
+	assert.Zero(t, cache.missCount)
 	assert.EqualValues(t, 1, cache.hitCount)
 }
 
@@ -2468,14 +2468,22 @@ paths:
 	}
 }
 
-func TestSegmentReferencesParam(t *testing.T) {
-	assert.True(t, segmentReferencesParam("{id:[0-9]+}", "id"))
-	assert.True(t, segmentReferencesParam("{tags*}", "tags"))
-	assert.True(t, segmentReferencesParam("{.version}", "version"))
-	assert.True(t, segmentReferencesParam("{;filter}", "filter"))
-	assert.False(t, segmentReferencesParam("{id}", "slug"))
-	assert.False(t, segmentReferencesParam("static", "id"))
-	assert.False(t, segmentReferencesParam("{unbalanced", "unbalanced"))
+func TestPathParameterName(t *testing.T) {
+	for _, tc := range []struct {
+		template, name string
+		label, matrix  bool
+	}{
+		{"id:[0-9]+", "id", false, false},
+		{"tags*", "tags", false, false},
+		{".version", "version", true, false},
+		{";filter", "filter", false, true},
+		{";ids*:[0-9]*", "ids", false, true},
+	} {
+		name, label, matrix := pathParameterName(tc.template)
+		assert.Equal(t, tc.name, name, tc.template)
+		assert.Equal(t, tc.label, label, tc.template)
+		assert.Equal(t, tc.matrix, matrix, tc.template)
+	}
 }
 
 func TestValidatePathParams_TemplateWithFragment(t *testing.T) {
@@ -2551,7 +2559,7 @@ paths:
 	// a regex stored under a key with unbalanced braces: GetRegexForPath
 	// cannot produce it, so only a user-populated cache can hit this state.
 	cache := &sync.Map{}
-	cache.Store("{oops", regexp.MustCompile(".*"))
+	cache.Store("{oops", regexp.MustCompile("(.*)"))
 
 	v := NewParameterValidator(&m.Model, config.WithRegexCache(cache))
 
@@ -2563,4 +2571,72 @@ paths:
 	// validator must skip that segment and still validate burgerId.
 	ok, errs := v.ValidatePathParamsWithPathItem(request, pathItem, "/burgers/{burgerId}/{oops")
 	assert.True(t, ok, "expected the unbraced segment to be skipped without errors: %v", errs)
+}
+
+func TestBraceIndexCacheLifetime(t *testing.T) {
+	v := NewParameterValidator(nil).(*paramValidator)
+	const segment = "{id:(abc)}"
+	first, err := v.braceIndicesFor(segment)
+	require.NoError(t, err)
+	require.Equal(t, []int{0, len(segment)}, first)
+	again, err := v.braceIndicesFor(segment)
+	require.NoError(t, err)
+	require.Same(t, &first[0], &again[0])
+	_, err = v.braceIndicesFor("{invalid")
+	require.Error(t, err)
+	_, found := v.braceIdxCache.Load("{invalid")
+	require.False(t, found)
+	v.Release()
+	_, found = v.braceIdxCache.Load(segment)
+	require.False(t, found)
+}
+
+func TestConstrainedPathParameterValidation(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: items, version: 1.0.0}
+paths:
+  /items/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses: {"200": {description: OK}}`
+	doc, err := libopenapi.NewDocument([]byte(spec))
+	require.NoError(t, err)
+	model, err := doc.BuildV3Model()
+	require.NoError(t, err)
+	item := model.Model.Paths.PathItems.GetOrZero("/items/{id}")
+	require.NotNil(t, item)
+
+	cache := &sync.Map{}
+	v := NewParameterValidator(&model.Model, config.WithRegexCache(cache))
+	t.Cleanup(v.Release)
+	validate := func(segment, value string, valid bool) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, "/items/"+value, nil)
+		require.NoError(t, err)
+		ok, errs := v.ValidatePathParamsWithPathItem(req, item, "/items/"+segment)
+		require.Equal(t, valid, ok, "%s %v", segment, errs)
+		if !valid {
+			require.Len(t, errs, 1)
+			require.Equal(t, "id", errs[0].ParameterName)
+		}
+	}
+	const constrained = "{id:[a-z0-9]+}"
+	cache.Store(constrained, (*regexp.Regexp)(nil))
+	validate(constrained, "abc", false)
+	validate(constrained, "12", true)
+	validate(constrained, "xyz", false)
+
+	// A caller can supply a valid single capture for a pattern the default
+	// compiler rejects. The captured value must still satisfy the schema.
+	const custom = "{id:(42)}"
+	validate(custom, "42", false)
+	_, found := cache.Load(custom)
+	require.False(t, found)
+	cache.Store(custom, regexp.MustCompile("^(42)$"))
+	validate(custom, "42", true)
+	cache.Store(custom, regexp.MustCompile("^42$"))
+	validate(custom, "42", false)
+	cache.Store(custom, regexp.MustCompile("^((42))$"))
+	validate(custom, "42", false)
 }

@@ -2162,6 +2162,50 @@ func TestCacheWarming_PopulatesCache(t *testing.T) {
 	assert.Greater(t, count, 0, "Schema cache should have entries from request and response bodies")
 }
 
+func TestValidatorRegexCacheLifetime(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: routes, version: 1.0.0}
+paths:
+  /items/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses: {"200": {description: OK}}`
+	validate := func(v Validator) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/items/42", nil)
+		ok, errs := v.ValidateHttpRequestSync(req)
+		require.True(t, ok, "%v", errs)
+	}
+	t.Run("owned", func(t *testing.T) {
+		v := parityValidator(t, spec)
+		other := parityValidator(t, spec)
+		t.Cleanup(other.Release)
+		cache := v.(*validator).options.RegexCache
+		_, hasFullRoute := cache.Load("/items/{id}")
+		require.False(t, hasFullRoute, "the router already holds the full route")
+		validate(v)
+		_, found := cache.Load("{id}")
+		require.True(t, found)
+		_, found = other.(*validator).options.RegexCache.Load("{id}")
+		require.False(t, found)
+		v.Release()
+		_, found = cache.Load("{id}")
+		require.False(t, found)
+	})
+	t.Run("shared", func(t *testing.T) {
+		shared := &sync.Map{}
+		v := parityValidator(t, spec, config.WithRegexCache(shared))
+		validate(v)
+		entry, found := shared.Load("{id}")
+		require.True(t, found)
+		v.Release()
+		kept, found := shared.Load("{id}")
+		require.True(t, found)
+		require.Same(t, entry, kept)
+	})
+}
+
 func TestValidator_Release(t *testing.T) {
 	spec := `openapi: 3.1.0
 info:
