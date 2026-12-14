@@ -260,13 +260,16 @@ func BenchmarkValidateHttpRequestSyncParallel(b *testing.B) {
 
 	b.ReportAllocs()
 
-	req := benchRequest(b, http.MethodGet, "/users/3f2504e0-4f89-11d3-9a0c-0305e82c3301", nil)
-
+	template := benchRequest(b, http.MethodGet, "/users/3f2504e0-4f89-11d3-9a0c-0305e82c3301", nil)
+	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
+		// Validation attaches route state to the request for the duration of the call.
+		req := template.Clone(template.Context())
 		for pb.Next() {
 			valid, validationErrors := v.ValidateHttpRequestSync(req)
 			if !valid {
-				b.Fatalf("request should validate, got %d errors", len(validationErrors))
+				b.Errorf("request should validate, got %d errors", len(validationErrors))
+				return
 			}
 		}
 	})
