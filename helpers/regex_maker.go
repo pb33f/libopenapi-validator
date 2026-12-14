@@ -28,9 +28,8 @@ var (
 // The function ensures that the template is well-formed, with balanced and properly
 // nested braces. If the template is invalid, an error is returned.
 //
-// The function holds no state: every call compiles the template again. Validators
-// cache compiled regexes per validator in config.ValidationOptions.RegexCache;
-// set config.WithRegexCache to share or supply a cache.
+// GetRegexForPath does not cache templates. High-level validators cache
+// compiled segments until Release unless a shared cache is supplied.
 //
 // Parameters:
 //   - tpl: The path template string to convert into a regular expression.
@@ -45,26 +44,14 @@ var (
 //	// regex: ^/orders/([0-9]+)/items/([^/]+)$
 //	// err: nil
 func GetRegexForPath(tpl string) (*regexp.Regexp, error) {
-	return compilePathRegex(tpl)
-}
-
-// compilePathRegex builds and compiles a regular expression for the given
-// path template.
-func compilePathRegex(tpl string) (*regexp.Regexp, error) {
 	// Check if it is well-formed.
 	idxs, errBraces := BraceIndices(tpl)
 	if errBraces != nil {
 		return nil, errBraces
 	}
 
-	// Backup the original.
-	template := tpl
-
-	// strings.Builder writes cannot fail: the builder grows on demand and
-	// panics on overflow instead of returning an error, so the pattern is
-	// assembled with plain writes and no error checks.
 	var pattern strings.Builder
-	pattern.WriteString("^")
+	pattern.WriteByte('^')
 	var end int
 
 	for i := 0; i < len(idxs); i += 2 {
@@ -89,7 +76,6 @@ func compilePathRegex(tpl string) (*regexp.Regexp, error) {
 		pattern.WriteByte('(')
 		pattern.WriteString(patt)
 		pattern.WriteByte(')')
-
 	}
 
 	// Add the remaining.
@@ -112,10 +98,9 @@ func compilePathRegex(tpl string) (*regexp.Regexp, error) {
 
 	// Check for capturing groups which used to work in older versions
 	if reg.NumSubexp() != len(idxs)/2 {
-		return nil, fmt.Errorf("route %s contains capture groups in its regexp. Only non-capturing groups are accepted: e.g. (?:pattern) instead of (pattern)", template)
+		return nil, fmt.Errorf("route %s contains capture groups in its regexp. Only non-capturing groups are accepted: e.g. (?:pattern) instead of (pattern)", tpl)
 	}
 
-	// Done!
 	return reg, nil
 }
 
