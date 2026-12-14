@@ -47,7 +47,9 @@ func findNonStringMappingKey(rootNode *yaml.Node) *nonStringMappingKey {
 	if rootNode == nil {
 		return nil
 	}
-	return findNonStringMappingKeyInNode(rootNode, nil)
+	// The walk is depth-first. Siblings can reuse path storage because
+	// only the first error escapes, with its own copy of the path.
+	return findNonStringMappingKeyInNode(rootNode, make([]string, 0, 32))
 }
 
 func findNonStringMappingKeyInNode(node *yaml.Node, path []string) *nonStringMappingKey {
@@ -72,24 +74,23 @@ func findNonStringMappingKeyInNode(node *yaml.Node, path []string) *nonStringMap
 				}
 				continue
 			}
-			nextPath := appendPathSegment(path, keyNode.Value)
 			if !isStringMappingKey(keyNode) {
 				return &nonStringMappingKey{
 					Value:    keyNode.Value,
 					Tag:      keyNode.ShortTag(),
-					Path:     nextPath,
+					Path:     appendPathSegment(path, keyNode.Value),
 					Line:     keyNode.Line,
 					Column:   keyNode.Column,
 					Sequence: keyNode.Kind == yaml.SequenceNode,
 				}
 			}
-			if found := findNonStringMappingKeyInNode(valueNode, nextPath); found != nil {
+			if found := findNonStringMappingKeyInNode(valueNode, append(path, keyNode.Value)); found != nil {
 				return found
 			}
 		}
 	case yaml.SequenceNode:
 		for i, child := range node.Content {
-			if found := findNonStringMappingKeyInNode(child, appendPathSegment(path, strconv.Itoa(i))); found != nil {
+			if found := findNonStringMappingKeyInNode(child, append(path, strconv.Itoa(i))); found != nil {
 				return found
 			}
 		}
