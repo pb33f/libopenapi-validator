@@ -29,11 +29,7 @@ type QueryParam struct {
 
 // ExtractRawQueryValues parses a URL's RawQuery into a map of decoded key to raw
 // (still percent-encoded) values, index-aligned per key with request.URL.Query().
-// A query without parameters returns nil.
 func ExtractRawQueryValues(rawQuery string) map[string][]string {
-	if rawQuery == "" {
-		return nil
-	}
 	rawValues := make(map[string][]string)
 	for rawQuery != "" {
 		var segment string
@@ -54,35 +50,20 @@ func ExtractRawQueryValues(rawQuery string) map[string][]string {
 	return rawValues
 }
 
-// ExtractParamsForOperation will extract the parameters for the operation based on the request method.
-// Both the path level params and the method level params will be returned.
-//
-// Method resolution matches ExtractOperation: HEAD falls back to get, and
-// QUERY (OpenAPI 3.2) plus additionalOperations methods are resolved.
-//
-// The result may alias the model's own parameter slices: treat it as
-// read-only. Appending to it can write into the shared model backing array.
+// ExtractParamsForOperation returns path parameters followed by the selected
+// operation's parameters. Treat the result as read-only. It can share the
+// model's backing array, with capacity limited so appends leave the model intact.
 func ExtractParamsForOperation(request *http.Request, item *v3.PathItem) []*v3.Parameter {
-	// delegate to ExtractOperation so method resolution stays in sync with
-	// the router: HEAD falls back to get, QUERY and additionalOperations
-	// are resolved.
-	var operationParams []*v3.Parameter
-	if operation := ExtractOperation(request, item); operation != nil {
-		operationParams = operation.Parameters
-	}
-
-	// Return the model slices untouched when one side is empty: appending to
-	// item.Parameters can write into the model backing array, and the model
-	// stays shared across validators and requests.
-	if len(operationParams) == 0 {
-		return item.Parameters
+	op := ExtractOperation(request, item)
+	if op == nil || len(op.Parameters) == 0 {
+		return slices.Clip(item.Parameters)
 	}
 	if len(item.Parameters) == 0 {
-		return operationParams
+		return slices.Clip(op.Parameters)
 	}
-	merged := make([]*v3.Parameter, 0, len(item.Parameters)+len(operationParams))
+	merged := make([]*v3.Parameter, 0, len(item.Parameters)+len(op.Parameters))
 	merged = append(merged, item.Parameters...)
-	return append(merged, operationParams...)
+	return append(merged, op.Parameters...)
 }
 
 // ExtractSecurityForOperation will extract the security requirements for the operation based on the request method.

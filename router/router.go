@@ -23,6 +23,7 @@ import (
 
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 
+	"github.com/pb33f/libopenapi-validator/internal/operation"
 	"github.com/pb33f/libopenapi-validator/internal/pathvariant"
 	"github.com/pb33f/libopenapi-validator/radix"
 )
@@ -291,7 +292,7 @@ func (r *routeFinder) find(request *http.Request, requestPath string, server *v3
 		return nil, &RouteError{Kind: ErrPathNotFound}
 	}
 
-	operation := operationForMethod(pathItem, request.Method)
+	op := operation.ForMethod(pathItem, request.Method)
 	raw, decoded := r.extractPathParams(path, requestPath)
 	route := &Route{
 		Document:      r.document,
@@ -300,12 +301,12 @@ func (r *routeFinder) find(request *http.Request, requestPath string, server *v3
 		RequestPath:   requestPath,
 		PathItem:      pathItem,
 		Method:        request.Method,
-		Operation:     operation,
+		Operation:     op,
 		RawPathParams: raw,
 		PathParams:    decoded,
 		ServerParams:  serverParams,
 	}
-	if operation == nil {
+	if op == nil {
 		return route, &RouteError{Kind: ErrMethodNotAllowed, Route: route}
 	}
 	return route, nil
@@ -323,7 +324,7 @@ func (r *routeFinder) regexLookup(requestPath, method string) (*v3.PathItem, str
 	for pair := orderedmap.First(r.document.Paths.PathItems); pair != nil; pair = pair.Next() {
 		compiled := r.compiledPath(pair.Key(), requestPath)
 		if compiled != nil && compiled.expression.MatchString(requestPath) {
-			candidates = append(candidates, candidate{pair.Key(), pair.Value(), specificity(pair.Key()), operationForMethod(pair.Value(), method) != nil})
+			candidates = append(candidates, candidate{pair.Key(), pair.Value(), specificity(pair.Key()), operation.ForMethod(pair.Value(), method) != nil})
 		}
 	}
 	if len(candidates) == 0 {
@@ -357,43 +358,6 @@ func (r *routeFinder) Release() {
 	r.servers = nil
 	r.paths = nil
 	r.serverMatch = nil
-}
-
-func operationForMethod(item *v3.PathItem, method string) *v3.Operation {
-	if item == nil {
-		return nil
-	}
-	switch method {
-	case http.MethodGet:
-		return item.Get
-	case http.MethodPut:
-		return item.Put
-	case http.MethodPost:
-		return item.Post
-	case http.MethodDelete:
-		return item.Delete
-	case http.MethodOptions:
-		return item.Options
-	case http.MethodHead:
-		if item.Head != nil {
-			return item.Head
-		}
-		return item.Get
-	case http.MethodPatch:
-		return item.Patch
-	case http.MethodTrace:
-		return item.Trace
-	case "QUERY":
-		return item.Query
-	}
-	if item.AdditionalOperations != nil {
-		for pair := orderedmap.First(item.AdditionalOperations); pair != nil; pair = pair.Next() {
-			if strings.EqualFold(pair.Key(), method) {
-				return pair.Value()
-			}
-		}
-	}
-	return nil
 }
 
 func sameTrailingSlash(template, requestPath string) bool {

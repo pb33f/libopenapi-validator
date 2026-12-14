@@ -1,13 +1,14 @@
-// Copyright 2023-2025 Princess B33f Heavy Industries / Dave Shanley
+// Copyright 2023-2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package paths
 
 import (
-	"net/http"
 	"strings"
 
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
+
+	"github.com/pb33f/libopenapi-validator/internal/operation"
 )
 
 // pathCandidate represents a potential path match with metadata for selection.
@@ -53,29 +54,7 @@ func isParameterSegment(seg string) bool {
 
 // pathHasMethod checks if the PathItem has an operation for the given HTTP method.
 func pathHasMethod(pathItem *v3.PathItem, method string) bool {
-	switch method {
-	case http.MethodGet:
-		return pathItem.Get != nil
-	case http.MethodPost:
-		return pathItem.Post != nil
-	case http.MethodPut:
-		return pathItem.Put != nil
-	case http.MethodDelete:
-		return pathItem.Delete != nil
-	case http.MethodOptions:
-		return pathItem.Options != nil
-	case http.MethodHead:
-		// Treat HEAD as present when either
-		// a Head operation exists or, if Head is absent, when a Get exists
-		// per HTTP semantics (HEAD can be handled by GET if no explicit
-		// HEAD operation is defined).
-		return pathItem.Head != nil || pathItem.Get != nil
-	case http.MethodPatch:
-		return pathItem.Patch != nil
-	case http.MethodTrace:
-		return pathItem.Trace != nil
-	}
-	return false
+	return operation.ForMethod(pathItem, method) != nil
 }
 
 // selectMatches finds the best matching candidates in a single pass.

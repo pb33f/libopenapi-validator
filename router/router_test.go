@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/pb33f/libopenapi"
-	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/testify/assert"
 	"github.com/pb33f/testify/require"
 
@@ -395,26 +394,6 @@ func TestTemplateHelpersRejectInvalidPatterns(t *testing.T) {
 	assert.Nil(t, nilFinder.compiledPath("/x", "/x"))
 	assert.Equal(t, "%zz", decodePathValue("%zz"))
 	assert.Equal(t, "a/b", decodePathValue("a%2Fb"))
-}
-
-func TestOperationExtractionAllMethods(t *testing.T) {
-	operations := []*v3.Operation{{}, {}, {}, {}, {}, {}, {}, {}, {}}
-	item := &v3.PathItem{
-		Get: operations[0], Put: operations[1], Post: operations[2], Delete: operations[3],
-		Options: operations[4], Head: operations[5], Patch: operations[6], Trace: operations[7], Query: operations[8],
-	}
-	methods := []string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodDelete, http.MethodOptions, http.MethodHead, http.MethodPatch, http.MethodTrace, "QUERY"}
-	for i, method := range methods {
-		assert.Same(t, operations[i], operationForMethod(item, method))
-	}
-	item.Head = nil
-	assert.Same(t, item.Get, operationForMethod(item, http.MethodHead))
-	assert.Nil(t, operationForMethod(nil, http.MethodGet))
-	assert.Nil(t, operationForMethod(item, "UNKNOWN"))
-	item.AdditionalOperations = orderedmap.New[string, *v3.Operation]()
-	additional := &v3.Operation{}
-	item.AdditionalOperations.Set("CUSTOM", additional)
-	assert.Same(t, additional, operationForMethod(item, "custom"))
 }
 
 func TestRegexSelectionBranchesAndFragments(t *testing.T) {

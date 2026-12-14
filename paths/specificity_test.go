@@ -1,4 +1,4 @@
-// Copyright 2023-2025 Princess B33f Heavy Industries / Dave Shanley
+// Copyright 2023-2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package paths
@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
+	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/testify/assert"
 )
 
@@ -130,6 +131,20 @@ func TestPathHasMethod(t *testing.T) {
 		method   string
 		expected bool
 	}{
+		{
+			name:     "QUERY exists",
+			pathItem: &v3.PathItem{Query: &v3.Operation{}},
+			method:   "QUERY",
+			expected: true,
+		},
+		{
+			name: "custom method matches the router",
+			pathItem: &v3.PathItem{AdditionalOperations: orderedmap.ToOrderedMap(map[string]*v3.Operation{
+				"CUSTOM": {},
+			})},
+			method:   "custom",
+			expected: true,
+		},
 		{
 			name:     "GET exists",
 			pathItem: &v3.PathItem{Get: &v3.Operation{}},
