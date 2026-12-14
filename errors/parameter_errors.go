@@ -13,6 +13,7 @@ import (
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 
 	"github.com/pb33f/libopenapi-validator/helpers"
+	operations "github.com/pb33f/libopenapi-validator/internal/operation"
 )
 
 func IncorrectFormEncoding(param *v3.Parameter, qp *helpers.QueryParam, i int) *ValidationError {
@@ -157,7 +158,7 @@ func HeaderParameterMissing(param *v3.Parameter, pathTemplate string, operation 
 	escapedPath := strings.ReplaceAll(pathTemplate, "~", "~0")
 	escapedPath = strings.ReplaceAll(escapedPath, "/", "~1")
 	escapedPath = strings.TrimPrefix(escapedPath, "~1")
-	keywordLocation := fmt.Sprintf("/paths/%s/%s/parameters/%s/required", escapedPath, strings.ToLower(operation), param.Name)
+	keywordLocation := fmt.Sprintf("/paths/%s/%s/parameters/%s/required", escapedPath, operations.NormalizePath(operation), param.Name)
 	specLine, specCol := paramRequiredLineCol(param)
 
 	return &ValidationError{
@@ -500,7 +501,7 @@ func IncorrectParamEncodingJSON(param *v3.Parameter, ef string, sch *base.Schema
 	escapedPath := strings.ReplaceAll(pathTemplate, "~", "~0")
 	escapedPath = strings.ReplaceAll(escapedPath, "/", "~1")
 	escapedPath = strings.TrimPrefix(escapedPath, "~1")
-	keywordLocation := fmt.Sprintf("/paths/%s/%s/parameters/%s/content/application~1json/schema", escapedPath, strings.ToLower(operation), param.Name)
+	keywordLocation := fmt.Sprintf("/paths/%s/%s/parameters/%s/content/application~1json/schema", escapedPath, operations.NormalizePath(operation), param.Name)
 	specLine, specCol := paramContentLineCol(param, helpers.JSONContentType)
 
 	return &ValidationError{
@@ -688,7 +689,7 @@ func IncorrectReservedValues(param *v3.Parameter, ef string, sch *base.Schema, p
 	escapedPath := strings.ReplaceAll(pathTemplate, "~", "~0")
 	escapedPath = strings.ReplaceAll(escapedPath, "/", "~1")
 	escapedPath = strings.TrimPrefix(escapedPath, "~1")
-	keywordLocation := fmt.Sprintf("/paths/%s/%s/parameters/%s/allowReserved", escapedPath, strings.ToLower(operation), param.Name)
+	keywordLocation := fmt.Sprintf("/paths/%s/%s/parameters/%s/allowReserved", escapedPath, operations.NormalizePath(operation), param.Name)
 	specLine, specCol := paramSchemaKeyLineCol(param)
 
 	return &ValidationError{

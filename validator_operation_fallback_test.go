@@ -30,7 +30,11 @@ paths:
       CUSTOM:
         parameters:
           - {name: range, in: query, required: true, schema: {type: string}}
-        responses: {"200": {description: OK}}`
+        responses:
+          "200":
+            description: OK
+            headers:
+              X-Page: {required: true, schema: {type: integer}}`
 	v := parityValidator(t, spec)
 	t.Cleanup(v.Release)
 	for _, tc := range []struct {
@@ -60,6 +64,26 @@ paths:
 			require.False(t, valid)
 			require.Len(t, errs, 1)
 			require.Equal(t, tc.missing, errs[0].ParameterName)
+			require.Equal(t, tc.method, errs[0].RequestMethod)
+			require.NotEmpty(t, errs[0].SchemaValidationErrors)
+			location := errs[0].SchemaValidationErrors[0].KeywordLocation
+			switch tc.method {
+			case http.MethodHead:
+				require.Contains(t, location, "/reports/get/parameters/")
+			case "QUERY":
+				require.Contains(t, location, "/search/query/parameters/")
+			default:
+				require.Contains(t, location, "/search/additionalOperations/CUSTOM/parameters/")
+			}
 		})
 	}
+	t.Run("custom response header", func(t *testing.T) {
+		req := httptest.NewRequest("custom", "/search?range=last", nil)
+		valid, errs := v.ValidateHttpResponse(req, httptest.NewRecorder().Result())
+		require.False(t, valid)
+		require.Len(t, errs, 1)
+		require.Len(t, errs[0].SchemaValidationErrors, 1)
+		require.Equal(t, "/paths/search/additionalOperations/CUSTOM/responses/200/headers/X-Page/required",
+			errs[0].SchemaValidationErrors[0].KeywordLocation)
+	})
 }

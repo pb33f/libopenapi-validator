@@ -31,3 +31,16 @@ func TestForMethod(t *testing.T) {
 	item.AdditionalOperations.Set("CUSTOM", additional)
 	assert.Same(t, additional, ForMethod(item, "custom"))
 }
+
+func TestOperationPath(t *testing.T) {
+	item := &v3.PathItem{Get: &v3.Operation{}, AdditionalOperations: orderedmap.New[string, *v3.Operation]()}
+	item.AdditionalOperations.Set("Custom~Method", &v3.Operation{})
+	assert.Equal(t, "get", Path(item, http.MethodHead))
+	item.Head = &v3.Operation{}
+	assert.Equal(t, "head", Path(item, http.MethodHead))
+	assert.Equal(t, "query", Path(item, "QUERY"))
+	custom := Path(item, "CUSTOM~METHOD")
+	assert.Equal(t, "additionalOperations/Custom~0Method", custom)
+	assert.Equal(t, custom, NormalizePath(custom))
+	assert.Equal(t, "post", NormalizePath(http.MethodPost))
+}

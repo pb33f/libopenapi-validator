@@ -18,6 +18,7 @@ import (
 
 	"github.com/pb33f/libopenapi-validator/errors"
 	"github.com/pb33f/libopenapi-validator/helpers"
+	operations "github.com/pb33f/libopenapi-validator/internal/operation"
 	"github.com/pb33f/libopenapi-validator/internal/requeststate"
 	"github.com/pb33f/libopenapi-validator/paths"
 )
@@ -58,7 +59,7 @@ func (v *paramValidator) ValidatePathParamsWithPathItem(request *http.Request, p
 	pathSegments := nonEmptyPathSegments(templatePath)
 
 	// get the operation method for error reporting
-	operation := strings.ToLower(request.Method)
+	operation := operations.Path(pathItem, request.Method)
 
 	// extract params for the operation
 	params := helpers.ExtractParamsForOperation(request, pathItem)

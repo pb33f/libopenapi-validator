@@ -106,7 +106,7 @@ func (v *responseBodyValidator) ValidateResponseBodyWithPathItem(request *http.R
 			if isDefault {
 				headerCode = lowv3.DefaultLabel
 			}
-			if ok, hErrs := validateResponseHeaders(request, response, foundResponse.Headers, pathFound, headerCode, v.options); !ok {
+			if ok, hErrs := validateResponseHeaders(request, response, foundResponse.Headers, pathFound, headerCode, pathItem, v.options); !ok {
 				validationErrors = append(validationErrors, hErrs...)
 			}
 		}
