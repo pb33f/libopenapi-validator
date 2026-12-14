@@ -1,5 +1,5 @@
 // Copyright 2023-2026 Princess Beef Heavy Industries, LLC / Dave Shanley
-// https://pb33f.io
+// SPDX-License-Identifier: MIT
 
 package responses
 
@@ -36,10 +36,6 @@ func ValidateResponseHeaders(
 		config.NewValidationOptions(opts...))
 }
 
-// validateResponseHeaders holds the header validation flow for a response with
-// pre-built options. Building options here would allocate fresh default schema
-// caches on every call, so callers with built options pass them directly. The
-// options are treated as read-only.
 func validateResponseHeaders(
 	request *http.Request,
 	response *http.Response,

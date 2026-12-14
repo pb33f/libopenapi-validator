@@ -120,11 +120,7 @@ func (v *requestBodyValidator) ValidateRequestBodyWithPathItem(request *http.Req
 			Message: "request body could not be read", Reason: readErr.Error(), Context: schema,
 		}}
 	}
-	var decodedValue any
-	var decodeErr error
-	decoded := false
-
-	decodedValue, decodeErr = decoder.Decode(&content.DecodeInput{
+	decodedValue, decodeErr := decoder.Decode(&content.DecodeInput{
 		Context: request.Context(), Body: bytes.NewReader(requestBody), Header: request.Header,
 		MediaType: normalized, Parameters: parameters, Schema: schema, Encoding: mediaType.Encoding, Direction: content.Request,
 	})
@@ -150,18 +146,16 @@ func (v *requestBodyValidator) ValidateRequestBodyWithPathItem(request *http.Req
 			Context: &content.FailureContext{Request: request, Operation: operation, MediaType: mediaType, Schema: schema},
 		}}
 	}
-	decoded = true
 
-	validationSucceeded, validationErrors := ValidateRequestSchema(&ValidateRequestSchemaInput{
-		Request:           request,
-		Schema:            schema,
-		Version:           helpers.VersionToFloat(v.document.Version),
-		ValidationOptions: v.options,
-		BodyRequired:      required,
-		DecodedValue:      decodedValue,
-		RawBody:           requestBody,
-		ValueDecoded:      decoded,
-	})
+	validationSucceeded, validationErrors := validateRequestSchema(&ValidateRequestSchemaInput{
+		Request:      request,
+		Schema:       schema,
+		Version:      helpers.VersionToFloat(v.document.Version),
+		BodyRequired: required,
+		DecodedValue: decodedValue,
+		RawBody:      requestBody,
+		ValueDecoded: true,
+	}, v.options)
 
 	errors.PopulateValidationErrors(validationErrors, request, pathValue)
 
