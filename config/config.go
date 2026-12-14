@@ -453,6 +453,10 @@ func WithStrictServerMatching() Option {
 // WithSchemaCache sets a custom cache implementation or disables caching if nil.
 // Pass nil to disable schema caching and skip cache warming during validator initialization.
 // The default cache is a thread-safe sync.Map wrapper.
+//
+// Cache entries are keyed by schema content only, not by the options used to compile them.
+// Share a cache only between validators with the same compile options (SchemaURLLoader,
+// FormatAssertions, ContentAssertions, Formats, RegexEngine, OpenAPIMode).
 func WithSchemaCache(schemaCache cache.SchemaCache) Option {
 	return func(o *ValidationOptions) {
 		o.SchemaCache = schemaCache

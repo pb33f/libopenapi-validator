@@ -244,7 +244,10 @@ func (v *validator) ValidateDocument() (bool, []*errors.ValidationError) {
 	}
 	var validationOpts []config.Option
 	if v.options != nil {
-		validationOpts = append(validationOpts, config.WithRegexEngine(v.options.RegexEngine))
+		validationOpts = append(validationOpts,
+			config.WithRegexEngine(v.options.RegexEngine),
+			config.WithSchemaURLLoader(v.options.SchemaURLLoader),
+		)
 	}
 	return schema_validation.ValidateOpenAPIDocument(v.document, validationOpts...)
 }
