@@ -158,10 +158,10 @@ func (v *responseBodyValidator) checkResponseSchema(
 			copyResponse.Body = http.NoBody
 			validationResponse = &copyResponse
 		}
-		_, bodyErrors := ValidateResponseSchema(&ValidateResponseSchemaInput{
+		_, bodyErrors := validateResponseSchema(&ValidateResponseSchemaInput{
 			Request: request, Response: validationResponse, Schema: schema,
-			Version: helpers.VersionToFloat(v.document.Version), ValidationOptions: v.options,
-		})
+			Version: helpers.VersionToFloat(v.document.Version),
+		}, v.options)
 		return bodyErrors
 	}
 	responseBody, readErr := io.ReadAll(response.Body)
@@ -174,10 +174,7 @@ func (v *responseBodyValidator) checkResponseSchema(
 		}}
 	}
 
-	var decodedValue any
-	decoded := false
-	var decodeErr error
-	decodedValue, decodeErr = decoder.Decode(&content.DecodeInput{
+	decodedValue, decodeErr := decoder.Decode(&content.DecodeInput{
 		Context: request.Context(), Body: bytes.NewReader(responseBody), Header: response.Header,
 		MediaType: normalized, Parameters: parameters, Schema: schema, Encoding: mediaType.Encoding, Direction: content.Response,
 	})
@@ -204,19 +201,17 @@ func (v *responseBodyValidator) checkResponseSchema(
 			Context: &content.FailureContext{Request: request, Response: response, Operation: operation, MediaType: mediaType, Schema: schema},
 		}}
 	}
-	decoded = true
 
 	// Validate response schema
-	valid, vErrs := ValidateResponseSchema(&ValidateResponseSchemaInput{
-		Request:           request,
-		Response:          response,
-		Schema:            schema,
-		Version:           helpers.VersionToFloat(v.document.Version),
-		ValidationOptions: v.options,
-		DecodedValue:      decodedValue,
-		RawBody:           responseBody,
-		ValueDecoded:      decoded,
-	})
+	valid, vErrs := validateResponseSchema(&ValidateResponseSchemaInput{
+		Request:      request,
+		Response:     response,
+		Schema:       schema,
+		Version:      helpers.VersionToFloat(v.document.Version),
+		DecodedValue: decodedValue,
+		RawBody:      responseBody,
+		ValueDecoded: true,
+	}, v.options)
 
 	if !valid {
 		validationErrors = append(validationErrors, vErrs...)
