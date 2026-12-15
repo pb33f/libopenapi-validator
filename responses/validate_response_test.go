@@ -664,6 +664,37 @@ nullable: true`, 3.0)
 		assert.False(t, valid)
 		require.Len(t, errs, 1)
 	})
+
+	t.Run("ValueDecoded nil with omitted RawBody validates against schema", func(t *testing.T) {
+		nullableSchema := parseSchemaFromSpec(t, `type:
+  - object
+  - "null"`, 3.1)
+
+		valid, errs := ValidateResponseSchema(&ValidateResponseSchemaInput{
+			Request:      postRequest(),
+			Response:     &http.Response{StatusCode: http.StatusOK},
+			Schema:       nullableSchema,
+			Version:      3.1,
+			DecodedValue: nil,
+			ValueDecoded: true,
+		})
+		assert.True(t, valid)
+		assert.Empty(t, errs)
+
+		nonNullableSchema := parseSchemaFromSpec(t, `type: object`, 3.1)
+		valid, errs = ValidateResponseSchema(&ValidateResponseSchemaInput{
+			Request:      postRequest(),
+			Response:     &http.Response{StatusCode: http.StatusOK},
+			Schema:       nonNullableSchema,
+			Version:      3.1,
+			DecodedValue: nil,
+			ValueDecoded: true,
+		})
+		assert.False(t, valid)
+		require.Len(t, errs, 1)
+		require.NotEmpty(t, errs[0].SchemaValidationErrors)
+		assert.Contains(t, errs[0].SchemaValidationErrors[0].Reason, "got null")
+	})
 }
 
 func TestValidateResponseSchema_HeadWithEmptyReaderSkipsValidation(t *testing.T) {

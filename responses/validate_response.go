@@ -228,7 +228,7 @@ func ValidateResponseSchema(input *ValidateResponseSchemaInput) (bool, []*liberr
 		if request != nil && request.Method == http.MethodHead {
 			return true, nil
 		}
-		if !input.ValueDecoded || decodedObj == nil {
+		if !input.ValueDecoded || (responseBody != nil && decodedObj == nil) {
 			line := 1
 			col := 0
 			if low := schema.GoLow(); low != nil && low.Type.KeyNode != nil {

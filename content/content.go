@@ -387,6 +387,19 @@ func Canonicalize(value any) (any, error) {
 	}
 }
 
+type nonEmptyReader struct {
+	r    io.Reader
+	read bool
+}
+
+func (r *nonEmptyReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.read = true
+	}
+	return n, err
+}
+
 // JSONDecoder returns the compatibility JSON decoder.
 func JSONDecoder() Decoder {
 	return DecoderFunc(func(input *DecodeInput) (any, error) {
@@ -394,15 +407,12 @@ func JSONDecoder() Decoder {
 		if input == nil || input.Body == nil {
 			return nil, nil
 		}
-		body, err := io.ReadAll(input.Body)
-		if err != nil {
-			return nil, err
-		}
-		if len(body) == 0 {
-			return nil, nil
-		}
-		decoder := json.NewDecoder(bytes.NewReader(body))
+		reader := nonEmptyReader{r: input.Body}
+		decoder := json.NewDecoder(&reader)
 		if err := decoder.Decode(&value); err != nil {
+			if errors.Is(err, io.EOF) && !reader.read {
+				return nil, nil
+			}
 			return nil, err
 		}
 		if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
