@@ -617,3 +617,119 @@ paths:
 	assert.True(t, valid)
 	assert.Empty(t, errs)
 }
+
+func TestValidateURLEncoded_UnexplodedArrayEncodedDelimiterAndExplicitAllowReservedFalse(t *testing.T) {
+	t.Run("explode false splits raw wire value before decoding so encoded delimiters stay inside items", func(t *testing.T) {
+		spec := `openapi: 3.1.0
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                items:
+                  type: array
+                  minItems: 3
+                  items:
+                    type: string
+                spaced:
+                  type: array
+                  items:
+                    type: string
+                piped:
+                  type: array
+                  items:
+                    type: string
+            encoding:
+              items:
+                style: form
+                explode: false
+              spaced:
+                style: spaceDelimited
+                explode: false
+              piped:
+                style: pipeDelimited
+                explode: false`
+
+		doc, err := libopenapi.NewDocument([]byte(spec))
+		assert.NoError(t, err)
+		v3Doc, err := doc.BuildV3Model()
+		assert.NoError(t, err)
+		mt := v3Doc.Model.Paths.PathItems.GetOrZero("/items").Post.RequestBody.Content.GetOrZero("application/x-www-form-urlencoded")
+		v := NewURLEncodedValidator()
+
+		// Two items where the first contains a percent-encoded comma must NOT satisfy minItems: 3.
+		res, errs := TransformURLEncodedToSchemaJSON("items=a%2Cb,c%2Fd", mt.Schema.Schema(), mt.Encoding)
+		assert.Empty(t, errs)
+		assert.Equal(t, []any{"a,b", "c/d"}, res["items"])
+
+		valid, errs := v.ValidateURLEncodedString(mt.Schema.Schema(), mt.Encoding, "items=a%2Cb,c%2Fd")
+		assert.False(t, valid)
+		assert.NotEmpty(t, errs)
+
+		// Three unencoded items satisfy minItems: 3 (also exercises fast-path without '%' or '+').
+		valid, errs = v.ValidateURLEncodedString(mt.Schema.Schema(), mt.Encoding, "items=a,b,c")
+		assert.True(t, valid)
+		assert.Empty(t, errs)
+
+		// spaceDelimited splits on '+' and '%20' while preserving percent-encoded reserved chars.
+		res, errs = TransformURLEncodedToSchemaJSON("spaced=a%3Ab+c%2Fd%20e", mt.Schema.Schema(), mt.Encoding)
+		assert.Empty(t, errs)
+		assert.Equal(t, []any{"a:b", "c/d", "e"}, res["spaced"])
+
+		// pipeDelimited keeps percent-encoded '|' inside an item.
+		res, errs = TransformURLEncodedToSchemaJSON("piped=a%7Cb|c%2Fd", mt.Schema.Schema(), mt.Encoding)
+		assert.Empty(t, errs)
+		assert.Equal(t, []any{"a|b", "c/d"}, res["piped"])
+	})
+
+	t.Run("explicit allowReserved false takes priority over non-urlencoded contentType", func(t *testing.T) {
+		spec := `openapi: 3.1.0
+paths:
+  /csv:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                label:
+                  type: string
+                payload:
+                  type: string
+            encoding:
+              label:
+                contentType: text/csv
+                allowReserved: false
+              payload:
+                contentType: application/json
+                allowReserved: false`
+
+		doc, err := libopenapi.NewDocument([]byte(spec))
+		assert.NoError(t, err)
+		v3Doc, err := doc.BuildV3Model()
+		assert.NoError(t, err)
+		mt := v3Doc.Model.Paths.PathItems.GetOrZero("/csv").Post.RequestBody.Content.GetOrZero("application/x-www-form-urlencoded")
+		v := NewURLEncodedValidator()
+
+		// Unencoded ':' must be rejected because allowReserved: false was explicitly set.
+		valid, errs := v.ValidateURLEncodedString(mt.Schema.Schema(), mt.Encoding, "label=a:b")
+		assert.False(t, valid)
+		assert.Len(t, errs, 1)
+		assert.Contains(t, errs[0].Message, "contains reserved characters")
+
+		// Percent-encoded ':' passes.
+		valid, errs = v.ValidateURLEncodedString(mt.Schema.Schema(), mt.Encoding, "label=a%3Ab")
+		assert.True(t, valid)
+		assert.Empty(t, errs)
+
+		// Explicit allowReserved: false also overrides contentType: application/json during decoding.
+		res, errs := TransformURLEncodedToSchemaJSON("payload=%7B%22k%22%3A1%7D", mt.Schema.Schema(), mt.Encoding)
+		assert.Empty(t, errs)
+		assert.Equal(t, `{"k":1}`, res["payload"])
+	})
+}
