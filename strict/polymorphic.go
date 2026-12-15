@@ -99,6 +99,8 @@ func (v *Validator) validateAllOf(ctx *traversalContext, schema *base.Schema, da
 		return v.recurseIntoAllOfDeclaredProperties(ctx, schema.AllOf, data, allDeclared)
 	}
 
+	mapAllowed, mapAddlSchemas := v.collectMapSchemaInfo(len(allDeclared) > 0 || len(allPatterns) > 0, schema)
+
 	// Check each property in data
 	for propName, propValue := range data {
 		propPath := buildPath(ctx.path, propName)
@@ -125,11 +127,114 @@ func (v *Validator) validateAllOf(ctx *traversalContext, schema *base.Schema, da
 			continue
 		}
 
-		// Not declared - report as undeclared
-		undeclared = append(undeclared,
-			newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(allDeclared), ctx.direction, schema))
+		if !mapAllowed {
+			// Not declared - report as undeclared
+			undeclared = append(undeclared,
+				newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(allDeclared), ctx.direction, schema))
+		}
+		undeclared = append(undeclared, v.validateMapEntryValue(propCtx, propPath, propName, propValue, mapAddlSchemas)...)
 	}
 
+	return undeclared
+}
+
+// collectMapSchemaInfo inspects one or more schemas (recursing through allOf wrappers)
+// to determine whether the combined object has no declared properties and explicitly
+// allows additional properties, and collects all deduplicated additionalProperties value schemas.
+func (v *Validator) collectMapSchemaInfo(hasDeclared bool, schemas ...*base.Schema) (bool, []*base.Schema) {
+	if v.options == nil || !v.options.StrictAllowMapSchemas || hasDeclared {
+		return false, nil
+	}
+	var (
+		hasMapAdditional        bool
+		hasExplicitProps        bool
+		hasDisallowedAdditional bool
+		addlSchemas             []*base.Schema
+		visited                 = make(map[string]struct{})
+		seenAddl                = make(map[string]struct{})
+	)
+	var visit func(s *base.Schema)
+	visit = func(s *base.Schema) {
+		if s == nil {
+			return
+		}
+		key := v.getSchemaKey(s)
+		if _, seen := visited[key]; seen {
+			return
+		}
+		visited[key] = struct{}{}
+
+		if schemaDeclaresProperties(s) {
+			hasExplicitProps = true
+		}
+		if s.AdditionalProperties != nil {
+			if s.AdditionalProperties.IsA() && s.AdditionalProperties.A != nil {
+				hasMapAdditional = true
+				if addl := s.AdditionalProperties.A.Schema(); addl != nil {
+					addlKey := v.getSchemaKey(addl)
+					if _, seen := seenAddl[addlKey]; !seen {
+						seenAddl[addlKey] = struct{}{}
+						addlSchemas = append(addlSchemas, addl)
+					}
+				}
+			} else if s.AdditionalProperties.IsB() {
+				if s.AdditionalProperties.B {
+					hasMapAdditional = true
+				} else {
+					hasDisallowedAdditional = true
+				}
+			}
+		}
+		for _, proxy := range s.AllOf {
+			if proxy != nil {
+				visit(proxy.Schema())
+			}
+		}
+	}
+	for _, s := range schemas {
+		visit(s)
+	}
+	if hasExplicitProps || hasDisallowedAdditional || !hasMapAdditional {
+		return false, nil
+	}
+	return true, addlSchemas
+}
+
+func (v *Validator) validateMapEntryValue(
+	propCtx *traversalContext,
+	propPath, propName string,
+	propValue any,
+	addlSchemas []*base.Schema,
+) []UndeclaredValue {
+	if len(addlSchemas) == 0 {
+		return nil
+	}
+	var active []*base.Schema
+	for _, addlSchema := range addlSchemas {
+		if violation, ok := v.checkReadWriteOnlyViolation(propPath, propName, propValue, addlSchema, propCtx.direction); ok {
+			return []UndeclaredValue{violation}
+		}
+		if !v.shouldSkipProperty(addlSchema, propCtx.direction) {
+			active = append(active, addlSchema)
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
+	if len(active) == 1 {
+		return v.validateValue(propCtx, active[0], propValue)
+	}
+	if _, isObj := propValue.(map[string]any); isObj {
+		proxies := make([]*base.SchemaProxy, len(active))
+		for i, s := range active {
+			proxies[i] = base.CreateSchemaProxy(s)
+		}
+		return v.validateValue(propCtx, &base.Schema{AllOf: proxies}, propValue)
+	}
+	var undeclared []UndeclaredValue
+	for _, s := range active {
+		undeclared = append(undeclared, v.validateValue(propCtx, s, propValue)...)
+	}
 	return undeclared
 }
 
@@ -209,6 +314,8 @@ func (v *Validator) validateVariantWithParent(ctx *traversalContext, parent *bas
 		return v.recurseIntoDeclaredPropertiesWithMerged(ctx, variant, parent, data, allDeclared)
 	}
 
+	mapAllowed, mapAddlSchemas := v.collectMapSchemaInfo(len(allDeclared) > 0 || len(allPatterns) > 0, variant, parent)
+
 	// Check each property in data
 	for propName, propValue := range data {
 		propPath := buildPath(ctx.path, propName)
@@ -235,14 +342,17 @@ func (v *Validator) validateVariantWithParent(ctx *traversalContext, parent *bas
 			continue
 		}
 
-		// Not declared - report as undeclared
-		// Use variant schema location if available, otherwise fall back to parent
-		locationSchema := variant
-		if locationSchema == nil || locationSchema.GoLow() == nil {
-			locationSchema = parent
+		if !mapAllowed {
+			// Not declared - report as undeclared
+			// Use variant schema location if available, otherwise fall back to parent
+			locationSchema := variant
+			if locationSchema == nil || locationSchema.GoLow() == nil {
+				locationSchema = parent
+			}
+			undeclared = append(undeclared,
+				newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(allDeclared), ctx.direction, locationSchema))
 		}
-		undeclared = append(undeclared,
-			newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(allDeclared), ctx.direction, locationSchema))
+		undeclared = append(undeclared, v.validateMapEntryValue(propCtx, propPath, propName, propValue, mapAddlSchemas)...)
 	}
 
 	return undeclared

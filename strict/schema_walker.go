@@ -55,6 +55,8 @@ func (v *Validator) validateObject(ctx *traversalContext, schema *base.Schema, d
 
 	declared, patterns := v.collectDeclaredProperties(schema, data)
 
+	mapAllowed := len(declared) == 0 && len(patterns) == 0 && !schemaDeclaresProperties(schema) && v.allowMapSchema(schema)
+
 	// check each property in the data
 	for propName, propValue := range data {
 		propPath := buildPath(ctx.path, propName)
@@ -65,16 +67,22 @@ func (v *Validator) validateObject(ctx *traversalContext, schema *base.Schema, d
 		}
 
 		if !isPropertyDeclared(propName, declared, patterns) {
-			undeclared = append(undeclared,
-				newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(declared), ctx.direction, schema))
+			if !mapAllowed {
+				undeclared = append(undeclared,
+					newUndeclaredProperty(propPath, propName, propValue, getDeclaredPropertyNames(declared), ctx.direction, schema))
+			}
 
-			// even if undeclared, recurse into additionalProperties schema if present
+			// recurse into additionalProperties schema if present
 			if schema.AdditionalProperties != nil && schema.AdditionalProperties.IsA() {
 				addlProxy := schema.AdditionalProperties.A
 				if addlProxy != nil {
 					addlSchema := addlProxy.Schema()
 					if addlSchema != nil {
-						undeclared = append(undeclared, v.validateValue(propCtx, addlSchema, propValue)...)
+						if mapAllowed {
+							undeclared = append(undeclared, v.validateMapEntryValue(propCtx, propPath, propName, propValue, []*base.Schema{addlSchema})...)
+						} else {
+							undeclared = append(undeclared, v.validateValue(propCtx, addlSchema, propValue)...)
+						}
 					}
 				}
 			}
@@ -103,6 +111,37 @@ func (v *Validator) validateObject(ctx *traversalContext, schema *base.Schema, d
 	}
 
 	return undeclared
+}
+
+// allowMapSchema reports whether schema explicitly enables additionalProperties
+// (true or a subschema) and should permit dynamic keys under WithStrictAllowMapSchemas.
+func (v *Validator) allowMapSchema(schema *base.Schema) bool {
+	if v.options == nil || !v.options.StrictAllowMapSchemas || schema.AdditionalProperties == nil {
+		return false
+	}
+	return schema.AdditionalProperties.IsA() || (schema.AdditionalProperties.IsB() && schema.AdditionalProperties.B)
+}
+
+func hasDirectDeclaredProperties(s *base.Schema) bool {
+	return s != nil && ((s.Properties != nil && s.Properties.Len() > 0) ||
+		(s.PatternProperties != nil && s.PatternProperties.Len() > 0))
+}
+
+// schemaDeclaresProperties reports whether s declares explicit or pattern properties
+// directly or inside conditional subschemas (dependentSchemas, then, else).
+func schemaDeclaresProperties(s *base.Schema) bool {
+	if hasDirectDeclaredProperties(s) {
+		return true
+	}
+	if s.DependentSchemas != nil {
+		for pair := s.DependentSchemas.First(); pair != nil; pair = pair.Next() {
+			if hasDirectDeclaredProperties(pair.Value().Schema()) {
+				return true
+			}
+		}
+	}
+	return (s.Then != nil && hasDirectDeclaredProperties(s.Then.Schema())) ||
+		(s.Else != nil && hasDirectDeclaredProperties(s.Else.Schema()))
 }
 
 // shouldReportUndeclared determines if strict mode should report undeclared

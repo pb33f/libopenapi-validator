@@ -6903,3 +6903,725 @@ func TestStrictValidator_CheckReadWriteOnlyViolation_NilSchema(t *testing.T) {
 	_, ok := v.checkReadWriteOnlyViolation("$.body.x", "x", "val", nil, DirectionRequest)
 	assert.False(t, ok)
 }
+
+func TestStrictValidator_AllowMapSchemas(t *testing.T) {
+	yml := `openapi: "3.1.0"
+info:
+  title: MapSchemas
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    GroupConfig:
+      type: object
+      properties:
+        model:
+          type: string
+    Routing:
+      type: object
+      properties:
+        strategy:
+          type: string
+        groups:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/GroupConfig"
+        labels:
+          type: object
+          additionalProperties: true
+        optional_groups:
+          anyOf:
+            - type: object
+              additionalProperties:
+                $ref: "#/components/schemas/GroupConfig"
+            - type: "null"
+        extensible_struct:
+          type: object
+          additionalProperties: true
+          properties:
+            known:
+              type: string
+`
+	model := buildSchemaFromYAML(t, yml)
+	schema := getSchema(t, model, "Routing")
+
+	opts := config.NewValidationOptions(config.WithStrictMode(), config.WithStrictAllowMapSchemas())
+	v := NewValidator(opts, 3.1)
+
+	t.Run("allows dynamic keys in typed map, free-form map, and nullable anyOf map", func(t *testing.T) {
+		data := map[string]any{
+			"strategy": "smart",
+			"groups": map[string]any{
+				"fast": map[string]any{"model": "gpt-4o"},
+			},
+			"labels": map[string]any{
+				"env":  "prod",
+				"team": "infra",
+			},
+			"optional_groups": map[string]any{
+				"fallback": map[string]any{"model": "gpt-4o-mini"},
+			},
+		}
+
+		result := v.Validate(Input{
+			Schema:    schema,
+			Data:      data,
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+
+		assert.True(t, result.Valid)
+		assert.Empty(t, result.UndeclaredValues)
+	})
+
+	t.Run("still catches undeclared properties inside typed map values", func(t *testing.T) {
+		data := map[string]any{
+			"strategy": "smart",
+			"groups": map[string]any{
+				"fast": map[string]any{
+					"model": "gpt-4o",
+					"typo":  true,
+				},
+			},
+		}
+
+		result := v.Validate(Input{
+			Schema:    schema,
+			Data:      data,
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+
+		assert.False(t, result.Valid)
+		require.Len(t, result.UndeclaredValues, 1)
+		assert.Equal(t, "typo", result.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.groups.fast.typo", result.UndeclaredValues[0].Path)
+	})
+
+	t.Run("still catches undeclared properties inside nullable anyOf map values", func(t *testing.T) {
+		data := map[string]any{
+			"strategy": "smart",
+			"optional_groups": map[string]any{
+				"fallback": map[string]any{
+					"model": "gpt-4o-mini",
+					"bogus": 123,
+				},
+			},
+		}
+
+		result := v.Validate(Input{
+			Schema:    schema,
+			Data:      data,
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+
+		assert.False(t, result.Valid)
+		require.Len(t, result.UndeclaredValues, 1)
+		assert.Equal(t, "bogus", result.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.optional_groups.fallback.bogus", result.UndeclaredValues[0].Path)
+	})
+
+	t.Run("still rejects undeclared properties on structs that declare properties alongside additionalProperties true", func(t *testing.T) {
+		data := map[string]any{
+			"extensible_struct": map[string]any{
+				"known": "ok",
+				"extra": "nope",
+			},
+		}
+
+		result := v.Validate(Input{
+			Schema:    schema,
+			Data:      data,
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+
+		assert.False(t, result.Valid)
+		require.Len(t, result.UndeclaredValues, 1)
+		assert.Equal(t, "extra", result.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.extensible_struct.extra", result.UndeclaredValues[0].Path)
+	})
+
+	t.Run("allOf wrapping a map schema allows dynamic keys and validates map values", func(t *testing.T) {
+		allOfYAML := `openapi: "3.1.0"
+info:
+  title: AllOfMap
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    GroupConfig:
+      type: object
+      properties:
+        model:
+          type: string
+    WrappedMap:
+      allOf:
+        - type: object
+          additionalProperties:
+            $ref: "#/components/schemas/GroupConfig"
+`
+		allOfModel := buildSchemaFromYAML(t, allOfYAML)
+		allOfSchema := getSchema(t, allOfModel, "WrappedMap")
+
+		okResult := v.Validate(Input{
+			Schema:    allOfSchema,
+			Data:      map[string]any{"primary": map[string]any{"model": "gpt-4o"}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.True(t, okResult.Valid)
+		assert.Empty(t, okResult.UndeclaredValues)
+
+		badResult := v.Validate(Input{
+			Schema:    allOfSchema,
+			Data:      map[string]any{"primary": map[string]any{"model": "gpt-4o", "typo": true}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, badResult.Valid)
+		require.Len(t, badResult.UndeclaredValues, 1)
+		assert.Equal(t, "typo", badResult.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.primary.typo", badResult.UndeclaredValues[0].Path)
+	})
+
+	t.Run("parent map schema combined with anyOf allows dynamic keys and validates map values", func(t *testing.T) {
+		parentMapYAML := `openapi: "3.1.0"
+info:
+  title: ParentMapAnyOf
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    GroupConfig:
+      type: object
+      properties:
+        model:
+          type: string
+    ParentMapWithAnyOf:
+      type: object
+      additionalProperties:
+        $ref: "#/components/schemas/GroupConfig"
+      anyOf:
+        - required: [primary]
+        - required: [fallback]
+`
+		parentMapModel := buildSchemaFromYAML(t, parentMapYAML)
+		parentMapSchema := getSchema(t, parentMapModel, "ParentMapWithAnyOf")
+
+		okResult := v.Validate(Input{
+			Schema:    parentMapSchema,
+			Data:      map[string]any{"primary": map[string]any{"model": "gpt-4o"}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.True(t, okResult.Valid)
+		assert.Empty(t, okResult.UndeclaredValues)
+
+		badResult := v.Validate(Input{
+			Schema:    parentMapSchema,
+			Data:      map[string]any{"primary": map[string]any{"model": "gpt-4o", "typo": true}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, badResult.Valid)
+		require.Len(t, badResult.UndeclaredValues, 1)
+		assert.Equal(t, "typo", badResult.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.primary.typo", badResult.UndeclaredValues[0].Path)
+	})
+
+	t.Run("parent declaring properties rejects undeclared keys even when allOf or anyOf branch sets additionalProperties true", func(t *testing.T) {
+		combinedYAML := `openapi: "3.1.0"
+info:
+  title: CombinedDeclaredAndMap
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    AllOfParentWithProps:
+      type: object
+      properties:
+        name:
+          type: string
+      allOf:
+        - type: object
+          additionalProperties: true
+    AnyOfParentWithProps:
+      type: object
+      properties:
+        name:
+          type: string
+      anyOf:
+        - type: object
+          additionalProperties: true
+    OneOfAllOfWithProps:
+      oneOf:
+        - allOf:
+            - type: object
+              properties:
+                name:
+                  type: string
+            - type: object
+              additionalProperties: true
+    ParentDisallowsWithAnyOfMap:
+      type: object
+      additionalProperties: false
+      anyOf:
+        - type: object
+          additionalProperties: true
+`
+		combinedModel := buildSchemaFromYAML(t, combinedYAML)
+		for _, schemaName := range []string{
+			"AllOfParentWithProps",
+			"AnyOfParentWithProps",
+			"OneOfAllOfWithProps",
+			"ParentDisallowsWithAnyOfMap",
+		} {
+			t.Run(schemaName, func(t *testing.T) {
+				res := v.Validate(Input{
+					Schema:    getSchema(t, combinedModel, schemaName),
+					Data:      map[string]any{"name": "ok", "typo": "bad"},
+					Direction: DirectionRequest,
+					Options:   opts,
+					BasePath:  "$.body",
+					Version:   3.1,
+				})
+				assert.False(t, res.Valid)
+				require.NotEmpty(t, res.UndeclaredValues)
+				foundTypo := false
+				for _, u := range res.UndeclaredValues {
+					if u.Name == "typo" {
+						foundTypo = true
+					}
+				}
+				assert.True(t, foundTypo, "expected 'typo' to be reported as undeclared for %s", schemaName)
+			})
+		}
+	})
+
+	t.Run("free-form anyOf branch still applies parent typed map value schema including readOnly", func(t *testing.T) {
+		parentTypedYAML := `openapi: "3.1.0"
+info:
+  title: ParentTypedAnyOfFreeForm
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    GroupConfig:
+      type: object
+      properties:
+        id:
+          type: string
+          readOnly: true
+        model:
+          type: string
+    ParentTypedWithFreeFormAnyOf:
+      type: object
+      additionalProperties:
+        $ref: "#/components/schemas/GroupConfig"
+      anyOf:
+        - type: object
+          additionalProperties: true
+`
+		roOpts := config.NewValidationOptions(
+			config.WithStrictMode(),
+			config.WithStrictAllowMapSchemas(),
+			config.WithStrictRejectReadOnly(),
+		)
+		roValidator := NewValidator(roOpts, 3.1)
+		parentTypedModel := buildSchemaFromYAML(t, parentTypedYAML)
+		parentTypedSchema := getSchema(t, parentTypedModel, "ParentTypedWithFreeFormAnyOf")
+
+		okRes := roValidator.Validate(Input{
+			Schema:    parentTypedSchema,
+			Data:      map[string]any{"fast": map[string]any{"model": "gpt-4o"}},
+			Direction: DirectionRequest,
+			Options:   roOpts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.True(t, okRes.Valid)
+		assert.Empty(t, okRes.UndeclaredValues)
+
+		badRes := roValidator.Validate(Input{
+			Schema: parentTypedSchema,
+			Data: map[string]any{
+				"fast": map[string]any{
+					"id":    "ro-1",
+					"model": "gpt-4o",
+					"typo":  true,
+				},
+			},
+			Direction: DirectionRequest,
+			Options:   roOpts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, badRes.Valid)
+		require.Len(t, badRes.UndeclaredValues, 2)
+		paths := []string{badRes.UndeclaredValues[0].Path, badRes.UndeclaredValues[1].Path}
+		assert.ElementsMatch(t, []string{"$.body.fast.id", "$.body.fast.typo"}, paths)
+	})
+
+	t.Run("oneOf branch wrapping typed map in allOf allows dynamic keys and validates nested values", func(t *testing.T) {
+		oneOfAllOfYAML := `openapi: "3.1.0"
+info:
+  title: OneOfAllOfMap
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    GroupConfig:
+      type: object
+      properties:
+        model:
+          type: string
+    GroupMap:
+      type: object
+      additionalProperties:
+        $ref: "#/components/schemas/GroupConfig"
+    OneOfWrappedAllOfMap:
+      oneOf:
+        - allOf:
+            - $ref: "#/components/schemas/GroupMap"
+            - $ref: "#/components/schemas/GroupMap"
+        - type: "null"
+`
+		oneOfAllOfModel := buildSchemaFromYAML(t, oneOfAllOfYAML)
+		oneOfAllOfSchema := getSchema(t, oneOfAllOfModel, "OneOfWrappedAllOfMap")
+
+		okRes := v.Validate(Input{
+			Schema:    oneOfAllOfSchema,
+			Data:      map[string]any{"fast": map[string]any{"model": "gpt-4o"}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.True(t, okRes.Valid)
+		assert.Empty(t, okRes.UndeclaredValues)
+
+		badRes := v.Validate(Input{
+			Schema:    oneOfAllOfSchema,
+			Data:      map[string]any{"fast": map[string]any{"model": "gpt-4o", "typo": true}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, badRes.Valid)
+		require.Len(t, badRes.UndeclaredValues, 1)
+		assert.Equal(t, "typo", badRes.UndeclaredValues[0].Name)
+		assert.Equal(t, "$.body.fast.typo", badRes.UndeclaredValues[0].Path)
+	})
+
+	t.Run("bare object without additionalProperties still rejects undeclared properties and helper handles nil/duplicate schemas", func(t *testing.T) {
+		bareYAML := `openapi: "3.1.0"
+info:
+  title: BareObject
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    BareObject:
+      type: object
+`
+		bareModel := buildSchemaFromYAML(t, bareYAML)
+		bareSchema := getSchema(t, bareModel, "BareObject")
+
+		res := v.Validate(Input{
+			Schema:    bareSchema,
+			Data:      map[string]any{"unexpected": "val"},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, res.Valid)
+		require.Len(t, res.UndeclaredValues, 1)
+		assert.Equal(t, "unexpected", res.UndeclaredValues[0].Name)
+
+		allowed, addl := v.collectMapSchemaInfo(false, nil, bareSchema, bareSchema)
+		assert.False(t, allowed)
+		assert.Empty(t, addl)
+	})
+
+	t.Run("multiple additionalProperties value schemas compose as allOf and deduplicate shared refs", func(t *testing.T) {
+		composedYAML := `openapi: "3.1.0"
+info:
+  title: ComposedMapValues
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    GroupConfig:
+      type: object
+      properties:
+        model:
+          type: string
+    CombinedMap:
+      allOf:
+        - type: object
+          additionalProperties:
+            type: object
+            properties:
+              model:
+                type: string
+        - type: object
+          additionalProperties:
+            type: object
+            properties:
+              timeout:
+                type: integer
+    TypedPlusConstraintAnyOf:
+      type: object
+      additionalProperties:
+        $ref: "#/components/schemas/GroupConfig"
+      anyOf:
+        - type: object
+          additionalProperties:
+            type: object
+            minProperties: 1
+    SharedValueRefAllOf:
+      allOf:
+        - type: object
+          description: branch one
+          additionalProperties:
+            $ref: "#/components/schemas/GroupConfig"
+        - type: object
+          description: branch two
+          additionalProperties:
+            $ref: "#/components/schemas/GroupConfig"
+    CombinedArrayMap:
+      allOf:
+        - type: object
+          additionalProperties:
+            type: array
+            items:
+              type: object
+              properties:
+                model:
+                  type: string
+        - type: object
+          additionalProperties:
+            type: array
+            minItems: 1
+`
+		composedModel := buildSchemaFromYAML(t, composedYAML)
+
+		// CombinedMap: properties from both additionalProperties schemas are allowed together, typos caught.
+		combinedSchema := getSchema(t, composedModel, "CombinedMap")
+		okRes := v.Validate(Input{
+			Schema:    combinedSchema,
+			Data:      map[string]any{"fast": map[string]any{"model": "gpt-4o", "timeout": 30}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.True(t, okRes.Valid)
+		assert.Empty(t, okRes.UndeclaredValues)
+
+		badRes := v.Validate(Input{
+			Schema:    combinedSchema,
+			Data:      map[string]any{"fast": map[string]any{"model": "gpt-4o", "timeout": 30, "typo": true}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, badRes.Valid)
+		require.Len(t, badRes.UndeclaredValues, 1)
+		assert.Equal(t, "$.body.fast.typo", badRes.UndeclaredValues[0].Path)
+
+		// TypedPlusConstraintAnyOf: constraint-only additionalProperties schema does not reject GroupConfig fields.
+		typedPlusRes := v.Validate(Input{
+			Schema:    getSchema(t, composedModel, "TypedPlusConstraintAnyOf"),
+			Data:      map[string]any{"fast": map[string]any{"model": "gpt-4o"}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.True(t, typedPlusRes.Valid)
+		assert.Empty(t, typedPlusRes.UndeclaredValues)
+
+		// SharedValueRefAllOf deduplicates identical $ref value schemas.
+		allowed, addl := v.collectMapSchemaInfo(false, getSchema(t, composedModel, "SharedValueRefAllOf"))
+		assert.True(t, allowed)
+		assert.Len(t, addl, 1)
+
+		// CombinedArrayMap exercises non-object values across multiple additionalProperties schemas.
+		arrRes := v.Validate(Input{
+			Schema:    getSchema(t, composedModel, "CombinedArrayMap"),
+			Data:      map[string]any{"fast": []any{map[string]any{"model": "gpt-4o", "typo": true}}},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, arrRes.Valid)
+		require.Len(t, arrRes.UndeclaredValues, 1)
+		assert.Equal(t, "$.body.fast[0].typo", arrRes.UndeclaredValues[0].Path)
+	})
+
+	t.Run("readOnly and writeOnly directly on additionalProperties value schema are enforced", func(t *testing.T) {
+		rwYAML := `openapi: "3.1.0"
+info:
+  title: ReadWriteOnlyMapValue
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    ReadOnlyMetrics:
+      type: object
+      additionalProperties:
+        type: string
+        readOnly: true
+    WriteOnlySecrets:
+      type: object
+      additionalProperties:
+        type: string
+        writeOnly: true
+`
+		rwModel := buildSchemaFromYAML(t, rwYAML)
+
+		// WithStrictRejectReadOnly catches readOnly map entry in request.
+		roOpts := config.NewValidationOptions(
+			config.WithStrictMode(),
+			config.WithStrictAllowMapSchemas(),
+			config.WithStrictRejectReadOnly(),
+		)
+		roVal := NewValidator(roOpts, 3.1)
+		roRes := roVal.Validate(Input{
+			Schema:    getSchema(t, rwModel, "ReadOnlyMetrics"),
+			Data:      map[string]any{"cpu": "90%"},
+			Direction: DirectionRequest,
+			Options:   roOpts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, roRes.Valid)
+		require.Len(t, roRes.UndeclaredValues, 1)
+		assert.Equal(t, "$.body.cpu", roRes.UndeclaredValues[0].Path)
+
+		// Without WithStrictRejectReadOnly, readOnly map entry is skipped on request.
+		skipRes := v.Validate(Input{
+			Schema:    getSchema(t, rwModel, "ReadOnlyMetrics"),
+			Data:      map[string]any{"cpu": "90%"},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.True(t, skipRes.Valid)
+		assert.Empty(t, skipRes.UndeclaredValues)
+
+		// WithStrictRejectWriteOnly catches writeOnly map entry in response.
+		woOpts := config.NewValidationOptions(
+			config.WithStrictMode(),
+			config.WithStrictAllowMapSchemas(),
+			config.WithStrictRejectWriteOnly(),
+		)
+		woVal := NewValidator(woOpts, 3.1)
+		woRes := woVal.Validate(Input{
+			Schema:    getSchema(t, rwModel, "WriteOnlySecrets"),
+			Data:      map[string]any{"token": "secret"},
+			Direction: DirectionResponse,
+			Options:   woOpts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.False(t, woRes.Valid)
+		require.Len(t, woRes.UndeclaredValues, 1)
+		assert.Equal(t, "$.body.token", woRes.UndeclaredValues[0].Path)
+	})
+
+	t.Run("conditional schemas with then, else, or dependentSchemas declaring properties are not treated as pure maps", func(t *testing.T) {
+		condYAML := `openapi: "3.1.0"
+info:
+  title: ConditionalObject
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    IfThenObject:
+      type: object
+      additionalProperties: true
+      if:
+        required: [kind]
+      then:
+        properties:
+          kind: { type: string }
+          name: { type: string }
+    IfElseObject:
+      type: object
+      additionalProperties: true
+      if:
+        required: [kind]
+      else:
+        properties:
+          fallback: { type: string }
+    DependentObject:
+      type: object
+      additionalProperties: true
+      dependentSchemas:
+        kind:
+          properties:
+            name: { type: string }
+    ConstraintOnlyConditionalMap:
+      type: object
+      additionalProperties:
+        type: string
+      if:
+        required: [a]
+      then:
+        required: [b]
+`
+		condModel := buildSchemaFromYAML(t, condYAML)
+		for _, name := range []string{"IfThenObject", "IfElseObject", "DependentObject"} {
+			t.Run(name, func(t *testing.T) {
+				res := v.Validate(Input{
+					Schema:    getSchema(t, condModel, name),
+					Data:      map[string]any{"typo": "bad"},
+					Direction: DirectionRequest,
+					Options:   opts,
+					BasePath:  "$.body",
+					Version:   3.1,
+				})
+				assert.False(t, res.Valid)
+				require.Len(t, res.UndeclaredValues, 1)
+				assert.Equal(t, "typo", res.UndeclaredValues[0].Name)
+			})
+		}
+
+		// Constraint-only if/then without declared properties remains a pure map.
+		mapRes := v.Validate(Input{
+			Schema:    getSchema(t, condModel, "ConstraintOnlyConditionalMap"),
+			Data:      map[string]any{"a": "1", "b": "2"},
+			Direction: DirectionRequest,
+			Options:   opts,
+			BasePath:  "$.body",
+			Version:   3.1,
+		})
+		assert.True(t, mapRes.Valid)
+		assert.Empty(t, mapRes.UndeclaredValues)
+	})
+}
