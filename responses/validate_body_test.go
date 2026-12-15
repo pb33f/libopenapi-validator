@@ -2094,3 +2094,67 @@ paths:
 	assert.Equal(t, "/paths/things/get/responses/default/headers/X-Error-Code/required",
 		errs[0].SchemaValidationErrors[0].KeywordLocation)
 }
+
+func TestValidateBody_EmptyWhitespaceAndNullJSONResponses(t *testing.T) {
+	v := newResponseBodyValidatorForSpec(t, `openapi: 3.1.0
+info: {title: json-null-empty, version: 1.0.0}
+paths:
+  /object:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+  /nullable:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: [object, "null"]`)
+
+	t.Run("empty recorder response body rejected for declared JSON schema", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		rec.Header().Set(helpers.ContentTypeHeader, helpers.JSONContentType)
+		rec.WriteHeader(http.StatusOK)
+
+		req, _ := http.NewRequest(http.MethodGet, "https://things.com/object", nil)
+		valid, errs := v.ValidateResponseBody(req, rec.Result())
+		assert.False(t, valid)
+		require.NotEmpty(t, errs)
+	})
+
+	t.Run("whitespace-only JSON response body rejected for non-nullable and nullable schemas", func(t *testing.T) {
+		for _, path := range []string{"/object", "/nullable"} {
+			req, _ := http.NewRequest(http.MethodGet, "https://things.com"+path, nil)
+			valid, errs := v.ValidateResponseBody(req, jsonResponse(http.StatusOK, helpers.JSONContentType, "   \n\t"))
+			assert.False(t, valid, "path %s should reject whitespace-only JSON", path)
+			require.NotEmpty(t, errs)
+		}
+	})
+
+	t.Run("literal null JSON response body rejected for non-nullable schema", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, "https://things.com/object", nil)
+		valid, errs := v.ValidateResponseBody(req, jsonResponse(http.StatusOK, helpers.JSONContentType, `null`))
+		assert.False(t, valid)
+		require.Len(t, errs, 1)
+		require.NotEmpty(t, errs[0].SchemaValidationErrors)
+		assert.Contains(t, errs[0].SchemaValidationErrors[0].Reason, "got null")
+	})
+
+	t.Run("literal null JSON response body accepted for nullable schema", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, "https://things.com/nullable", nil)
+		valid, errs := v.ValidateResponseBody(req, jsonResponse(http.StatusOK, helpers.JSONContentType, `null`))
+		assert.True(t, valid, errs)
+		assert.Empty(t, errs)
+	})
+}
