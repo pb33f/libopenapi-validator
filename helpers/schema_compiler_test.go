@@ -7,9 +7,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"unicode"
 
+	"github.com/pb33f/jsonschema/v6"
 	"github.com/pb33f/testify/assert"
 	"github.com/pb33f/testify/require"
 
@@ -1029,4 +1036,129 @@ func TestNewCompiledSchema_CustomFormatReplacesOpenAPIFormat(t *testing.T) {
 	compiled, err := NewCompiledSchema("custom", schema, options)
 	require.NoError(t, err)
 	assert.NoError(t, compiled.Validate(int64(math.MaxInt64)))
+}
+
+func TestNewCompiledSchema_DefaultSchemaURLLoader(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/meta.json" {
+			_, _ = w.Write([]byte(`{"$schema": "https://json-schema.org/draft/2020-12/schema"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"type": "string"}`))
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "name.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"type": "string"}`), 0o600))
+	metaPath := filepath.Join(dir, "meta.json")
+	require.NoError(t, os.WriteFile(metaPath, []byte(`{"$schema": "https://json-schema.org/draft/2020-12/schema"}`), 0o600))
+
+	schema := fmt.Appendf(nil, `{
+	  "$schema": %q,
+	  "type": "object",
+	  "properties": {
+	    "remote": { "$ref": %q },
+	    "file": { "$ref": %q },
+	    "remoteDynamic": { "$dynamicRef": %q },
+	    "fileDynamic": { "$dynamicRef": %q }
+	  }
+	}`, server.URL+"/meta.json",
+		server.URL+"/name.json", (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String(),
+		server.URL+"/dynamic.json", (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String())
+
+	compiled, err := NewCompiledSchema("schema", schema, config.NewValidationOptions())
+	require.NoError(t, err)
+	assert.NoError(t, compiled.Validate(map[string]any{
+		"remote": "fish", "file": "fish", "remoteDynamic": "fish", "fileDynamic": "fish",
+	}))
+	assert.Error(t, compiled.Validate(map[string]any{"remote": 1}))
+	assert.Error(t, compiled.Validate(map[string]any{"file": 1}))
+	assert.Error(t, compiled.Validate(map[string]any{"remoteDynamic": 1}))
+	assert.Error(t, compiled.Validate(map[string]any{"fileDynamic": 1}))
+	assert.Equal(t, int32(3), hits.Load())
+
+	fileMetaSchema := fmt.Appendf(nil, `{
+	  "$schema": %q,
+	  "type": "string"
+	}`, (&url.URL{Scheme: "file", Path: filepath.ToSlash(metaPath)}).String())
+
+	compiled, err = NewCompiledSchema("schema", fileMetaSchema, config.NewValidationOptions())
+	require.NoError(t, err)
+	assert.NoError(t, compiled.Validate("fish"))
+	assert.Error(t, compiled.Validate(1))
+}
+
+func TestNewCompiledSchema_FileOnlySchemaURLLoader(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/meta.json" {
+			_, _ = w.Write([]byte(`{"$schema": "https://json-schema.org/draft/2020-12/schema"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"type": "string"}`))
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "name.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"type": "string"}`), 0o600))
+	metaPath := filepath.Join(dir, "meta.json")
+	require.NoError(t, os.WriteFile(metaPath, []byte(`{"$schema": "https://json-schema.org/draft/2020-12/schema"}`), 0o600))
+
+	options := config.NewValidationOptions(config.WithSchemaURLLoader(
+		jsonschema.SchemeURLLoader{"file": jsonschema.FileLoader{}},
+	))
+
+	fileSchema := fmt.Appendf(nil, `{
+	  "$schema": %q,
+	  "type": "object",
+	  "properties": {
+	    "file": { "$ref": %q },
+	    "fileDynamic": { "$dynamicRef": %q }
+	  }
+	}`, (&url.URL{Scheme: "file", Path: filepath.ToSlash(metaPath)}).String(),
+		(&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String(),
+		(&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String())
+
+	compiled, err := NewCompiledSchema("schema", fileSchema, options)
+	require.NoError(t, err)
+	assert.NoError(t, compiled.Validate(map[string]any{"file": "fish", "fileDynamic": "fish"}))
+	assert.Error(t, compiled.Validate(map[string]any{"file": 1}))
+	assert.Error(t, compiled.Validate(map[string]any{"fileDynamic": 1}))
+
+	remoteSchema := fmt.Appendf(nil, `{
+	  "type": "object",
+	  "properties": {
+	    "remote": { "$ref": %q }
+	  }
+	}`, server.URL+"/name.json")
+
+	_, err = NewCompiledSchema("schema", remoteSchema, options)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), server.URL+"/name.json")
+
+	remoteDynamicSchema := fmt.Appendf(nil, `{
+	  "type": "object",
+	  "properties": {
+	    "remoteDynamic": { "$dynamicRef": %q }
+	  }
+	}`, server.URL+"/dynamic.json")
+
+	_, err = NewCompiledSchema("schema", remoteDynamicSchema, options)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), server.URL+"/dynamic.json")
+
+	remoteMetaSchema := fmt.Appendf(nil, `{
+	  "$schema": %q,
+	  "type": "string"
+	}`, server.URL+"/meta.json")
+
+	_, err = NewCompiledSchema("schema", remoteMetaSchema, options)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), server.URL+"/meta.json")
+	assert.Zero(t, hits.Load())
 }

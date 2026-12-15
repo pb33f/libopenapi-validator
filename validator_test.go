@@ -12,8 +12,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode"
 
@@ -146,6 +148,44 @@ func TestNewValidator_ValidateDocument(t *testing.T) {
 	valid, errs := v.ValidateDocument()
 	assert.True(t, valid)
 	assert.Len(t, errs, 0)
+}
+
+func TestNewValidator_ValidateDocument_WithSchemaURLLoader(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"type": "object"}`))
+	}))
+	defer server.Close()
+
+	path := filepath.Join(t.TempDir(), "info.json")
+	require.NoError(t, os.WriteFile(path,
+		[]byte(`{"type": "object", "required": ["title"], "properties": {"title": {"type": "integer"}}}`), 0o600))
+	fileURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+
+	loader := jsonschema.SchemeURLLoader{"file": jsonschema.FileLoader{}}
+
+	validateDocument := func(spec, ref string) (bool, []*errors.ValidationError) {
+		doc, err := libopenapi.NewDocument([]byte(spec))
+		require.NoError(t, err)
+		doc.GetSpecInfo().APISchema = fmt.Sprintf(`{"type": "object", "properties": {"info": {"$ref": %q}}}`, ref)
+
+		v, errs := NewValidator(doc, config.WithSchemaURLLoader(loader))
+		require.Empty(t, errs)
+		return v.ValidateDocument()
+	}
+
+	valid, valErrs := validateDocument("openapi: 3.1.0\ninfo:\n  title: 1\n", fileURL)
+	assert.True(t, valid, "validation errors: %v", valErrs)
+
+	valid, _ = validateDocument("openapi: 3.1.0\ninfo:\n  title: fish\n", fileURL)
+	assert.False(t, valid)
+
+	valid, valErrs = validateDocument("openapi: 3.1.0\ninfo:\n  title: 1\n", server.URL+"/info.json")
+	assert.False(t, valid)
+	require.NotEmpty(t, valErrs)
+	assert.Contains(t, valErrs[0].Reason, server.URL+"/info.json")
+	assert.Zero(t, hits.Load())
 }
 
 type dlclarkRegexp regexp2.Regexp

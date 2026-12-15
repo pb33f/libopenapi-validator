@@ -29,6 +29,10 @@ func ConfigureCompiler(c *jsonschema.Compiler, o *config.ValidationOptions) {
 	// nil is the default so this is OK.
 	c.UseRegexpEngine(o.RegexEngine)
 
+	if o.SchemaURLLoader != nil {
+		c.UseLoader(o.SchemaURLLoader)
+	}
+
 	if o.FormatAssertions {
 		c.AssertFormat()
 		for _, format := range openAPIFormats {
@@ -110,7 +114,9 @@ func NewCompiledSchema(name string, jsonSchema []byte, o *config.ValidationOptio
 // - version 3.1+: Rejects OpenAPI 3.0 keywords like 'nullable' (strict JSON Schema compliance)
 func NewCompiledSchemaWithVersion(name string, jsonSchema []byte, options *config.ValidationOptions, version float32) (*jsonschema.Schema, error) {
 	compiler := NewCompilerWithOptions(options)
-	compiler.UseLoader(NewCompilerLoader())
+	if options == nil || options.SchemaURLLoader == nil {
+		compiler.UseLoader(NewCompilerLoader())
+	}
 
 	configureOpenAPICompiler(compiler, options, version)
 	jsonSchema = prepareSchemaForVersion(jsonSchema, options, version)
@@ -142,7 +148,10 @@ func NewCompiledSchemaResourcesWithVersion(
 	version float32,
 ) (*jsonschema.Schema, error) {
 	compiler := NewCompilerWithOptions(options)
-	compiler.UseLoader(NewCompilerLoader())
+	if options == nil || options.SchemaURLLoader == nil {
+		compiler.UseLoader(NewCompilerLoader())
+	}
+
 	configureOpenAPICompiler(compiler, options, version)
 
 	resourceNames := make([]string, 0, len(resources))

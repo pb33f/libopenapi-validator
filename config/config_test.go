@@ -768,3 +768,18 @@ func TestWithExistingOpts_PathTreeFields(t *testing.T) {
 	assert.True(t, opts.IsPathTreeDisabled())
 	assert.Nil(t, opts.PathTree)
 }
+
+func TestWithSchemaURLLoader(t *testing.T) {
+	loader := jsonschema.SchemeURLLoader{}
+	opts := NewValidationOptions(WithSchemaURLLoader(loader))
+	assert.Equal(t, loader, opts.SchemaURLLoader)
+
+	opts = NewValidationOptions(WithSchemaURLLoader(loader), WithSchemaURLLoader(nil))
+	assert.Nil(t, opts.SchemaURLLoader)
+}
+
+func TestWithExistingOpts_SchemaURLLoader(t *testing.T) {
+	original := NewValidationOptions(WithSchemaURLLoader(jsonschema.SchemeURLLoader{}))
+	opts := NewValidationOptions(WithExistingOpts(original))
+	assert.Equal(t, original.SchemaURLLoader, opts.SchemaURLLoader)
+}
