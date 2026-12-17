@@ -26,30 +26,107 @@ func (v *Validator) collectDeclaredProperties(
 	data map[string]any,
 ) (declared map[string]*declaredProperty, patterns []*regexp.Regexp) {
 	declared = make(map[string]*declaredProperty)
-
+	schema = v.resolveSchema(schema)
 	if schema == nil {
 		return declared, nil
+	}
+
+	v.collectDirectDeclaredProperties(schema, data, declared, &patterns, make(map[string]bool))
+	return declared, patterns
+}
+
+// collectDeclaredPropertiesRecursive gathers declared properties and patterns from
+// schema and any nested allOf / matching oneOf / matching anyOf compositions,
+// using visited to guard against schema cycles.
+func (v *Validator) collectDeclaredPropertiesRecursive(
+	schema *base.Schema,
+	data map[string]any,
+	visited map[string]bool,
+) (declared map[string]*declaredProperty, patterns []*regexp.Regexp) {
+	declared = make(map[string]*declaredProperty)
+	v.collectDeclaredPropertiesInto(schema, data, declared, &patterns, visited)
+	return declared, patterns
+}
+
+func (v *Validator) collectDeclaredPropertiesInto(
+	schema *base.Schema,
+	data map[string]any,
+	declared map[string]*declaredProperty,
+	patterns *[]*regexp.Regexp,
+	visited map[string]bool,
+) {
+	schema = v.resolveSchema(schema)
+	if schema == nil {
+		return
+	}
+
+	if visited != nil {
+		key := v.getSchemaKey(schema)
+		if key != "" {
+			if visited[key] {
+				return
+			}
+			visited[key] = true
+		}
+	}
+
+	v.collectDirectDeclaredProperties(schema, data, declared, patterns, visited)
+
+	for _, subProxy := range schema.AllOf {
+		if subProxy == nil {
+			continue
+		}
+		v.collectDeclaredPropertiesInto(subProxy.Schema(), data, declared, patterns, visited)
+	}
+
+	if len(schema.OneOf) > 0 {
+		variant := v.selectByDiscriminator(schema, schema.OneOf, data)
+		if variant == nil {
+			variant = v.findMatchingVariant(schema.OneOf, data)
+		}
+		if variant != nil {
+			v.collectDeclaredPropertiesInto(variant, data, declared, patterns, visited)
+		}
+	}
+
+	if len(schema.AnyOf) > 0 {
+		variant := v.selectByDiscriminator(schema, schema.AnyOf, data)
+		if variant == nil {
+			variant = v.findMatchingVariant(schema.AnyOf, data)
+		}
+		if variant != nil {
+			v.collectDeclaredPropertiesInto(variant, data, declared, patterns, visited)
+		}
+	}
+}
+
+// collectDirectDeclaredProperties collects properties, patternProperties,
+// dependentSchemas, and if/then/else directly from schema (without walking
+// schema's own allOf/oneOf/anyOf).
+func (v *Validator) collectDirectDeclaredProperties(
+	schema *base.Schema,
+	data map[string]any,
+	declared map[string]*declaredProperty,
+	patterns *[]*regexp.Regexp,
+	visited map[string]bool,
+) {
+	if schema == nil {
+		return
 	}
 
 	// explicit properties
 	if schema.Properties != nil {
 		for pair := schema.Properties.First(); pair != nil; pair = pair.Next() {
-			declared[pair.Key()] = &declaredProperty{
-				proxy: pair.Value(),
+			if _, exists := declared[pair.Key()]; !exists {
+				declared[pair.Key()] = &declaredProperty{
+					proxy: pair.Value(),
+				}
 			}
 		}
 	}
 
 	// pattern properties - use cached compiled patterns
-	if schema.PatternProperties != nil {
-		for pair := schema.PatternProperties.First(); pair != nil; pair = pair.Next() {
-			pattern := v.getCompiledPattern(pair.Key())
-			if pattern == nil {
-				continue
-			}
-			patterns = append(patterns, pattern)
-		}
-	}
+	v.appendPatternProperties(patterns, schema)
 
 	// dependent schemas - if trigger property exists in data
 	if schema.DependentSchemas != nil {
@@ -58,8 +135,11 @@ func (v *Validator) collectDeclaredProperties(
 			if _, exists := data[triggerProp]; !exists {
 				continue
 			}
+			if pair.Value() == nil {
+				continue
+			}
 			// trigger property exists, include dependent schema's properties
-			mergePropertiesIntoDeclared(declared, pair.Value().Schema())
+			v.collectDeclaredPropertiesInto(pair.Value().Schema(), data, declared, patterns, visited)
 		}
 	}
 
@@ -76,17 +156,29 @@ func (v *Validator) collectDeclaredProperties(
 			}
 			if matches {
 				if schema.Then != nil {
-					mergePropertiesIntoDeclared(declared, schema.Then.Schema())
+					v.collectDeclaredPropertiesInto(schema.Then.Schema(), data, declared, patterns, visited)
 				}
 			} else {
 				if schema.Else != nil {
-					mergePropertiesIntoDeclared(declared, schema.Else.Schema())
+					v.collectDeclaredPropertiesInto(schema.Else.Schema(), data, declared, patterns, visited)
 				}
 			}
 		}
 	}
+}
 
-	return declared, patterns
+// appendPatternProperties compiles and appends patternProperties regexes from schema.
+func (v *Validator) appendPatternProperties(patterns *[]*regexp.Regexp, schema *base.Schema) {
+	if schema == nil || schema.PatternProperties == nil {
+		return
+	}
+	for pair := schema.PatternProperties.First(); pair != nil; pair = pair.Next() {
+		pattern := v.getCompiledPattern(pair.Key())
+		if pattern == nil {
+			continue
+		}
+		*patterns = append(*patterns, pattern)
+	}
 }
 
 // mergePropertiesIntoDeclared merges properties from a schema's Properties map into
@@ -153,16 +245,34 @@ func (v *Validator) checkReadWriteOnlyViolation(
 	path string, name string, value any,
 	schema *base.Schema, direction Direction,
 ) (UndeclaredValue, bool) {
-	if schema == nil || v.options == nil {
+	return v.checkReadWriteOnlyViolationWithLocation(path, name, value, schema, schema, direction)
+}
+
+// checkReadWriteOnlyViolationWithLocation checks readOnly/writeOnly rules against
+// resolvedSchema while preferring rawSchema's spec location when the offending
+// readOnly/writeOnly annotation was declared directly on a $ref sibling.
+func (v *Validator) checkReadWriteOnlyViolationWithLocation(
+	path string, name string, value any,
+	rawSchema *base.Schema, resolvedSchema *base.Schema, direction Direction,
+) (UndeclaredValue, bool) {
+	if resolvedSchema == nil || v.options == nil {
 		return UndeclaredValue{}, false
 	}
 	if direction == DirectionRequest && v.options.StrictRejectReadOnly &&
-		schema.ReadOnly != nil && *schema.ReadOnly {
-		return newReadWriteOnlyViolation(path, name, value, direction, schema), true
+		resolvedSchema.ReadOnly != nil && *resolvedSchema.ReadOnly {
+		locSchema := resolvedSchema
+		if rawSchema != nil && rawSchema.ReadOnly != nil && *rawSchema.ReadOnly {
+			locSchema = rawSchema
+		}
+		return newReadWriteOnlyViolation(path, name, value, direction, locSchema), true
 	}
 	if direction == DirectionResponse && v.options.StrictRejectWriteOnly &&
-		schema.WriteOnly != nil && *schema.WriteOnly {
-		return newReadWriteOnlyViolation(path, name, value, direction, schema), true
+		resolvedSchema.WriteOnly != nil && *resolvedSchema.WriteOnly {
+		locSchema := resolvedSchema
+		if rawSchema != nil && rawSchema.WriteOnly != nil && *rawSchema.WriteOnly {
+			locSchema = rawSchema
+		}
+		return newReadWriteOnlyViolation(path, name, value, direction, locSchema), true
 	}
 	return UndeclaredValue{}, false
 }
