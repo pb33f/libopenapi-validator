@@ -22,6 +22,11 @@ func (v *Validator) validateValue(ctx *traversalContext, schema *base.Schema, da
 		return nil
 	}
 
+	schema = v.resolveSchema(schema)
+	if schema == nil {
+		return nil
+	}
+
 	// check for cycles using schema hash
 	schemaKey := v.getSchemaKey(schema)
 	if ctx.checkAndMarkVisited(schemaKey) {
@@ -41,6 +46,11 @@ func (v *Validator) validateValue(ctx *traversalContext, schema *base.Schema, da
 
 // validateObject checks an object value against a schema for undeclared properties.
 func (v *Validator) validateObject(ctx *traversalContext, schema *base.Schema, data map[string]any) []UndeclaredValue {
+	schema = v.resolveSchema(schema)
+	if schema == nil {
+		return nil
+	}
+
 	var undeclared []UndeclaredValue
 
 	if len(schema.AllOf) > 0 || len(schema.OneOf) > 0 || len(schema.AnyOf) > 0 {
@@ -88,26 +98,46 @@ func (v *Validator) validateObject(ctx *traversalContext, schema *base.Schema, d
 		}
 
 		if propProxy != nil {
-			propSchema := propProxy.Schema()
-			if propSchema != nil {
-				if violation, ok := v.checkReadWriteOnlyViolation(propPath, propName, propValue, propSchema, ctx.direction); ok {
-					undeclared = append(undeclared, violation)
-					continue
-				}
-				if v.shouldSkipProperty(propSchema, ctx.direction) {
-					continue
-				}
-				undeclared = append(undeclared, v.validateValue(propCtx, propSchema, propValue)...)
-			}
+			undeclared = append(undeclared, v.validateProperty(propCtx, propPath, propName, propValue, propProxy)...)
 		}
 	}
 
 	return undeclared
 }
 
+// validateProperty checks readOnly/writeOnly rules for a declared property and
+// recurses into its value using the resolved schema (combining $ref targets
+// with OpenAPI 3.1 sibling annotations and schema keywords).
+func (v *Validator) validateProperty(
+	propCtx *traversalContext,
+	propPath, propName string,
+	propValue any,
+	propProxy *base.SchemaProxy,
+) []UndeclaredValue {
+	if propProxy == nil {
+		return nil
+	}
+	rawSchema := propProxy.Schema()
+	if rawSchema == nil {
+		return nil
+	}
+	propSchema := v.resolveSchema(rawSchema)
+	if propSchema == nil {
+		return nil
+	}
+	if violation, ok := v.checkReadWriteOnlyViolationWithLocation(propPath, propName, propValue, rawSchema, propSchema, propCtx.direction); ok {
+		return []UndeclaredValue{violation}
+	}
+	if v.shouldSkipProperty(propSchema, propCtx.direction) {
+		return nil
+	}
+	return v.validateValue(propCtx, propSchema, propValue)
+}
+
 // shouldReportUndeclared determines if strict mode should report undeclared
 // properties for this schema.
 func (v *Validator) shouldReportUndeclared(schema *base.Schema) bool {
+	schema = v.resolveSchema(schema)
 	if schema == nil {
 		return false
 	}
@@ -147,7 +177,8 @@ func (v *Validator) shouldReportUndeclared(schema *base.Schema) bool {
 // getPatternPropertySchema finds the schema for a property that matches
 // a patternProperties regex. Uses cached compiled patterns.
 func (v *Validator) getPatternPropertySchema(schema *base.Schema, propName string) *base.SchemaProxy {
-	if schema.PatternProperties == nil {
+	schema = v.resolveSchema(schema)
+	if schema == nil || schema.PatternProperties == nil {
 		return nil
 	}
 
@@ -168,6 +199,11 @@ func (v *Validator) getPatternPropertySchema(schema *base.Schema, propName strin
 // checking for undeclared (used when additionalProperties: false).
 // This includes both explicit properties and patternProperties matches.
 func (v *Validator) recurseIntoDeclaredProperties(ctx *traversalContext, schema *base.Schema, data map[string]any) []UndeclaredValue {
+	schema = v.resolveSchema(schema)
+	if schema == nil {
+		return nil
+	}
+
 	var undeclared []UndeclaredValue
 
 	processed := make(map[string]bool)
@@ -192,17 +228,7 @@ func (v *Validator) recurseIntoDeclaredProperties(ctx *traversalContext, schema 
 				continue
 			}
 
-			propSchema := propProxy.Schema()
-			if propSchema != nil {
-				if violation, ok := v.checkReadWriteOnlyViolation(propPath, propName, propValue, propSchema, ctx.direction); ok {
-					undeclared = append(undeclared, violation)
-					continue
-				}
-				if v.shouldSkipProperty(propSchema, ctx.direction) {
-					continue
-				}
-				undeclared = append(undeclared, v.validateValue(propCtx, propSchema, propValue)...)
-			}
+			undeclared = append(undeclared, v.validateProperty(propCtx, propPath, propName, propValue, propProxy)...)
 		}
 	}
 
@@ -227,17 +253,7 @@ func (v *Validator) recurseIntoDeclaredProperties(ctx *traversalContext, schema 
 				continue
 			}
 
-			propSchema := propProxy.Schema()
-			if propSchema != nil {
-				if violation, ok := v.checkReadWriteOnlyViolation(propPath, propName, propValue, propSchema, ctx.direction); ok {
-					undeclared = append(undeclared, violation)
-					continue
-				}
-				if v.shouldSkipProperty(propSchema, ctx.direction) {
-					continue
-				}
-				undeclared = append(undeclared, v.validateValue(propCtx, propSchema, propValue)...)
-			}
+			undeclared = append(undeclared, v.validateProperty(propCtx, propPath, propName, propValue, propProxy)...)
 		}
 	}
 

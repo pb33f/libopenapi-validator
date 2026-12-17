@@ -115,6 +115,9 @@ func extractSchemaLocation(schema *base.Schema) (line, col int) {
 	if low == nil || low.RootNode == nil {
 		return 0, 0
 	}
+	if low.RootNode.Line == 0 && low.ParentProxy != nil && low.ParentProxy.TransformedRef != nil {
+		return low.ParentProxy.TransformedRef.Line, low.ParentProxy.TransformedRef.Column
+	}
 	return low.RootNode.Line, low.RootNode.Column
 }
 
@@ -422,7 +425,7 @@ func (v *Validator) getSchemaKey(schema *base.Schema) string {
 		return ""
 	}
 	if low := schema.GoLow(); low != nil {
-		hash := low.Hash()
+		hash := schemaHash(schema)
 		return fmt.Sprintf("%x", hash) // uint64 hash as hex string
 	}
 	// fallback to pointer address for inline schemas without low-level info

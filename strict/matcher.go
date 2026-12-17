@@ -52,7 +52,7 @@ func (v *Validator) getCompiledSchema(schema *base.Schema) (*jsonschema.Schema, 
 		return nil, nil
 	}
 
-	hash := schema.GoLow().Hash()
+	hash := schemaHash(schema)
 	hashKey := fmt.Sprintf("%x", hash)
 
 	// try global cache first (if available)
@@ -89,12 +89,12 @@ func (v *Validator) compileSchema(schema *base.Schema) (*jsonschema.Schema, erro
 		return nil, nil
 	}
 
-	schemaHash := fmt.Sprintf("%x", schema.GoLow().Hash())
+	hashStr := fmt.Sprintf("%x", schemaHash(schema))
 
 	// use RenderInlineWithContext for safe cycle handling
 	renderedSchema, err := schema.RenderInlineWithContext(v.renderCtx)
 	if err != nil {
-		return nil, fmt.Errorf("strict: schema render failed (hash=%s): %w", schemaHash, err)
+		return nil, fmt.Errorf("strict: schema render failed (hash=%s): %w", hashStr, err)
 	}
 
 	jsonSchema, convErr := utils.ConvertYAMLtoJSON(renderedSchema)
@@ -105,7 +105,7 @@ func (v *Validator) compileSchema(schema *base.Schema) (*jsonschema.Schema, erro
 		return nil, errors.New("strict: schema rendered to empty JSON")
 	}
 
-	schemaName := fmt.Sprintf("strict-match-%s", schemaHash)
+	schemaName := fmt.Sprintf("strict-match-%s", hashStr)
 	compiled, err := helpers.NewCompiledSchemaWithVersion(
 		schemaName,
 		jsonSchema,

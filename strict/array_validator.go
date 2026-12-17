@@ -19,6 +19,11 @@ func (v *Validator) validateArray(ctx *traversalContext, schema *base.Schema, da
 		return nil
 	}
 
+	schema = v.resolveSchema(schema)
+	if schema == nil {
+		return nil
+	}
+
 	var undeclared []UndeclaredValue
 
 	// Check for items: false
@@ -50,9 +55,11 @@ func (v *Validator) validateArray(ctx *traversalContext, schema *base.Schema, da
 				continue
 			}
 
-			itemSchema := itemProxy.Schema()
-			if itemSchema != nil {
-				undeclared = append(undeclared, v.validateValue(itemCtx, itemSchema, data[i])...)
+			if itemProxy != nil {
+				itemSchema := v.resolveSchema(itemProxy.Schema())
+				if itemSchema != nil {
+					undeclared = append(undeclared, v.validateValue(itemCtx, itemSchema, data[i])...)
+				}
 			}
 			prefixLen++
 		}
@@ -61,7 +68,7 @@ func (v *Validator) validateArray(ctx *traversalContext, schema *base.Schema, da
 	// handle items for remaining elements (after prefixItems)
 	if schema.Items != nil && schema.Items.A != nil {
 		itemProxy := schema.Items.A
-		itemSchema := itemProxy.Schema()
+		itemSchema := v.resolveSchema(itemProxy.Schema())
 
 		if itemSchema != nil {
 			for i := prefixLen; i < len(data); i++ {
@@ -82,13 +89,13 @@ func (v *Validator) validateArray(ctx *traversalContext, schema *base.Schema, da
 	// unevaluatedItems: {schema} means items matching the schema are valid.
 	// note: this doesn't account for items evaluated by `contains`. for strict
 	// validation this is acceptable as we check conservatively.
-	if schema.UnevaluatedItems != nil && schema.UnevaluatedItems.Schema() != nil {
+	if schema.UnevaluatedItems != nil && schema.Items == nil {
 		// this applies to items not covered by items or prefixItems.
 		// if there's no items schema, unevaluatedItems applies to:
 		// - items after prefixItems (if prefixItems exists)
 		// - all items (if neither items nor prefixItems exists)
-		if schema.Items == nil {
-			unevalSchema := schema.UnevaluatedItems.Schema()
+		unevalSchema := v.resolveSchema(schema.UnevaluatedItems.Schema())
+		if unevalSchema != nil {
 			startIndex := len(schema.PrefixItems) // 0 if no prefixItems
 			for i := startIndex; i < len(data); i++ {
 				itemPath := buildArrayPath(ctx.path, i)
