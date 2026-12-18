@@ -67,7 +67,7 @@ func validateSwaggerPathParameters(model *v2.Swagger) []*liberrors.ValidationErr
 
 func v3ParamFields(p *v3.Parameter) (string, string, *yaml.Node) {
 	if lowParam := p.GoLow(); lowParam != nil {
-		return p.Name, p.In, lowParam.GetKeyNode()
+		return p.Name, p.In, lowParam.Name.KeyNode
 	}
 
 	return p.Name, p.In, nil
@@ -119,22 +119,22 @@ func validatePathItemParameters(pathKey string, params []pathParam, operations [
 
 	var errs []*liberrors.ValidationError
 
-	reportedExtra := make(map[string]bool)
-	checkExtra := func(params []pathParam) {
+	checkExtra := func(method string, params []pathParam) {
+		reported := make(map[string]bool)
 		for _, p := range params {
-			if !templateVars[p.name] && !reportedExtra[p.name] {
-				reportedExtra[p.name] = true
-				errs = append(errs, unmatchedParameterError(pathKey, p, keyNode))
+			if !templateVars[p.name] && !reported[p.name] {
+				reported[p.name] = true
+				errs = append(errs, unmatchedParameterError(pathKey, method, p, keyNode))
 			}
 		}
 	}
 
 	pathLevelParams := pathParamNames(params)
-	checkExtra(params)
+	checkExtra("", params)
 
 	if len(operations) > 0 {
 		for _, operation := range operations {
-			checkExtra(operation.params)
+			checkExtra(operation.method, operation.params)
 
 			effective := pathParamNames(operation.params)
 			for name := range pathLevelParams {
@@ -216,14 +216,18 @@ func malformedTemplateError(pathKey string, err error, keyNode *yaml.Node) *libe
 		keyNode)
 }
 
-func unmatchedParameterError(pathKey string, param pathParam, keyNode *yaml.Node) *liberrors.ValidationError {
+func unmatchedParameterError(pathKey, method string, param pathParam, keyNode *yaml.Node) *liberrors.ValidationError {
 	node := keyNode
 	if param.node != nil {
 		node = param.node
 	}
-	return newPathParameterError(pathKey,
-		fmt.Sprintf("The 'path' parameter %q defined in %q does not match any template variable in the path",
-			param.name, pathKey),
+	reason := fmt.Sprintf("The 'path' parameter %q defined in %q does not match any template variable in the path",
+		param.name, pathKey)
+	if method != "" {
+		reason = fmt.Sprintf("The 'path' parameter %q defined in the %s operation of %q does not match any template variable in the path",
+			param.name, method, pathKey)
+	}
+	return newPathParameterError(pathKey, reason,
 		fmt.Sprintf("Remove the %q parameter, or add a matching {%s} template variable to the path", param.name, param.name),
 		node)
 }

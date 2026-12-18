@@ -316,6 +316,70 @@ paths:
 	assert.Contains(t, reasons[0], "delete operation")
 }
 
+func TestValidatePathParameters_UnmatchedReportedPerOperation(t *testing.T) {
+	spec := `openapi: 3.1.0
+info:
+  title: Test
+  version: 1.0.0
+paths:
+  /pets:
+    parameters:
+      - name: shelterId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: shelterId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+    delete:
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: petId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content`
+
+	doc, err := libopenapi.NewDocument([]byte(spec))
+	require.NoError(t, err)
+
+	valid, errs := ValidateOpenAPIDocument(doc, config.WithPathParameterDocumentValidation())
+	assert.False(t, valid)
+	require.Len(t, errs, 3)
+
+	assert.Equal(t, `The 'path' parameter "shelterId" defined in "/pets" does not match any template variable in the path`, errs[0].Reason)
+	assert.Equal(t, 8, errs[0].SpecLine)
+	assert.Equal(t, 9, errs[0].SpecCol)
+
+	assert.Equal(t, `The 'path' parameter "petId" defined in the get operation of "/pets" does not match any template variable in the path`, errs[1].Reason)
+	assert.Equal(t, 20, errs[1].SpecLine)
+	assert.Equal(t, 11, errs[1].SpecCol)
+
+	assert.Equal(t, `The 'path' parameter "petId" defined in the delete operation of "/pets" does not match any template variable in the path`, errs[2].Reason)
+	assert.Equal(t, 30, errs[2].SpecLine)
+	assert.Equal(t, 11, errs[2].SpecCol)
+}
+
 func TestValidatePathParameters_RefParameterResolved(t *testing.T) {
 	spec := `openapi: 3.1.0
 info:
@@ -735,7 +799,7 @@ paths:
 	assert.False(t, valid)
 	require.Len(t, errs, 4)
 
-	assert.Equal(t, `The 'path' parameter "ownerId" defined in "/pets/{petId}" does not match any template variable in the path`, errs[0].Reason)
+	assert.Equal(t, `The 'path' parameter "ownerId" defined in the get operation of "/pets/{petId}" does not match any template variable in the path`, errs[0].Reason)
 	assert.Equal(t, 9, errs[0].SpecLine)
 	assert.Equal(t, "/paths/~1pets~1{petId}", errs[0].Context)
 
