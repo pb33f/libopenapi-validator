@@ -10,7 +10,7 @@ require (
 	github.com/pb33f/go-yaml v0.2.0
 	github.com/pb33f/jsonpath v0.8.5
 	github.com/pb33f/jsonschema/v6 v6.1.0
-	github.com/pb33f/libopenapi v0.45.2
+	github.com/pb33f/libopenapi v0.45.5
 	github.com/pb33f/testify v0.1.1
 	golang.org/x/text v0.45.0
 )
