@@ -435,7 +435,11 @@ func WithStrictServerMatching() Option {
 
 // WithPathParameterDocumentValidation enables document-level validation that each path template
 // variable has a corresponding `in: path` parameter, and that every declared `in: path`
-// parameter matches a template variable in the path.
+// parameter matches a template variable in the path. Both Swagger 2.0 and OpenAPI 3.x documents are checked.
+//
+// Enabling this builds the full high-level model of the document (index, reference resolution and other things)
+// with BuildV2Model or BuildV3Model, and the model stays cached on the supplied document. On large
+// specifications this can cost more than the schema validation itself.
 func WithPathParameterDocumentValidation() Option {
 	return func(o *ValidationOptions) { o.ValidateDocumentPathParams = true }
 }

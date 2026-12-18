@@ -288,6 +288,60 @@ paths:
 	assert.Contains(t, reasons[0], `template variable "toyId"`)
 }
 
+func TestValidatePathParameters_MissingVarsReportedInPathOrder(t *testing.T) {
+	tests := []struct {
+		name    string
+		spec    string
+		methods []string
+	}{
+		{
+			name: "with operations",
+			spec: `openapi: 3.1.0
+info:
+  title: Test
+  version: 1.0.0
+paths:
+  /a/{x}/b/{y}/c/{z}:
+    post:
+      responses:
+        "200":
+          description: OK
+    delete:
+      responses:
+        "204":
+          description: No Content`,
+			methods: []string{"post", "delete"},
+		},
+		{
+			name: "without operations",
+			spec: `openapi: 3.1.0
+info:
+  title: Test
+  version: 1.0.0
+paths:
+  /a/{x}/b/{y}/c/{z}:
+    summary: no operations`,
+			methods: []string{""},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var expected []string
+			for _, method := range tc.methods {
+				for _, name := range []string{"x", "y", "z"} {
+					expected = append(expected, missingParameterError("/a/{x}/b/{y}/c/{z}", method, name, nil).Reason)
+				}
+			}
+
+			for range 10 {
+				valid, reasons := validateDocWithPathParams(t, tc.spec)
+				assert.False(t, valid)
+				assert.Equal(t, expected, reasons)
+			}
+		})
+	}
+}
+
 func TestValidatePathParameters_OnePerOperationMissing(t *testing.T) {
 	spec := `openapi: 3.1.0
 info:
