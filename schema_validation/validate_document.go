@@ -454,9 +454,12 @@ func validateDocumentPathParameters(doc libopenapi.Document, info *datamodel.Spe
 
 func pathParameterModelError(doc libopenapi.Document, modelErr error) *liberrors.ValidationError {
 	return &liberrors.ValidationError{
-		ValidationType: helpers.Schema,
-		Message:        "Document does not pass path parameter validation",
-		Reason:         fmt.Sprintf("The document model could not be build: %v", modelErr),
-		HowToFix:       fmt.Sprintf("ensure the document is valid according to the OpenAPI %s spec", doc.GetVersion()),
+		ValidationType:    helpers.Schema,
+		ValidationSubType: helpers.DocumentValidation,
+		Message:           "Document does not pass path parameter validation",
+		Reason:            fmt.Sprintf("The document model could not be built: %v", modelErr),
+		SpecLine:          1,
+		SpecCol:           0,
+		HowToFix:          fmt.Sprintf("ensure the document is valid according to the OpenAPI %s spec", doc.GetVersion()),
 	}
 }

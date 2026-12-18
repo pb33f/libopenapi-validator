@@ -622,7 +622,10 @@ func TestValidatePathParameters_ModelCouldNotBeBuilt(t *testing.T) {
 
 			assert.False(t, valid)
 			require.Len(t, errs, 1)
-			assert.Equal(t, "The document model could not be build: boom", errs[0].Reason)
+			assert.Equal(t, "The document model could not be built: boom", errs[0].Reason)
+			assert.Equal(t, "document", errs[0].ValidationSubType)
+			assert.Equal(t, 1, errs[0].SpecLine)
+			assert.Equal(t, 0, errs[0].SpecCol)
 		})
 	}
 }
