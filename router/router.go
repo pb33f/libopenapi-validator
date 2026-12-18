@@ -287,6 +287,10 @@ func (r *routeFinder) find(request *http.Request, requestPath string, server *v3
 	if !found {
 		pathItem, path = r.regexLookup(requestPath, request.Method)
 		found = pathItem != nil
+	} else if operation.ForMethod(pathItem, request.Method) == nil {
+		if fallbackItem, fallbackPath := r.regexLookup(requestPath, request.Method); fallbackItem != nil && operation.ForMethod(fallbackItem, request.Method) != nil {
+			pathItem, path = fallbackItem, fallbackPath
+		}
 	}
 	if !found {
 		return nil, &RouteError{Kind: ErrPathNotFound}
