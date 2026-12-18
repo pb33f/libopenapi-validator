@@ -184,12 +184,23 @@ paths:
 }
 
 func TestValidatePathParameters_MalformedTemplate(t *testing.T) {
-	spec := `openapi: 3.1.0
+	tests := []struct {
+		name     string
+		path     string
+		expected string
+	}{
+		{name: "unbalanced braces", path: "/orders/{id", expected: `Path "/orders/{id" has a malformed template: unbalanced braces in "/orders/{id"`},
+		{name: "empty name", path: "/orders/{}", expected: `Path "/orders/{}" has a malformed template: invalid route parameter in "/orders/{}"`},
+		{name: "empty pattern", path: "/orders/{id:}", expected: `Path "/orders/{id:}" has a malformed template: invalid route parameter in "/orders/{id:}"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := fmt.Sprintf(`openapi: 3.1.0
 info:
   title: Test
   version: 1.0.0
 paths:
-  "/orders/{id":
+  "%s":
     get:
       parameters:
         - name: id
@@ -199,24 +210,35 @@ paths:
             type: string
       responses:
         "200":
-          description: OK`
+          description: OK`, tc.path)
 
-	valid, reasons := validateDocWithPathParams(t, spec)
-	assert.False(t, valid)
-	require.Len(t, reasons, 1)
-	assert.Equal(t, `Path "/orders/{id" has a malformed template: unbalanced braces in "/orders/{id"`, reasons[0])
+			valid, reasons := validateDocWithPathParams(t, spec)
+			assert.False(t, valid)
+			require.Len(t, reasons, 1)
+			assert.Equal(t, tc.expected, reasons[0])
+		})
+	}
 }
 
 func TestExtractTemplateVars(t *testing.T) {
-	order, vars, err := extractTemplateVars("/a/{x:[a-z]{2}}/b/{;y*}/c/{.z}/d/{x}/e/{}/f/{:[0-9]+}")
+	order, vars, err := extractTemplateVars("/a/{x:[a-z]{2}}/b/{;y*}/c/{.z}/d/{x}")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"x", "y", "z"}, order)
 	assert.Equal(t, map[string]bool{"x": true, "y": true, "z": true}, vars)
 
-	order, vars, err = extractTemplateVars("/a/{x}}")
-	assert.EqualError(t, err, `unbalanced braces in "/a/{x}}"`)
-	assert.Nil(t, order)
-	assert.Nil(t, vars)
+	errorsByPath := map[string]string{
+		"/a/{x}}":       `unbalanced braces in "/a/{x}}"`,
+		"/a/{}":         `invalid route parameter in "/a/{}"`,
+		"/a/{:[0-9]+}":  `invalid route parameter in "/a/{:[0-9]+}"`,
+		"/a/{;*}":       `invalid route parameter in "/a/{;*}"`,
+		"/a/{x}/b/{x:}": `invalid route parameter in "/a/{x}/b/{x:}"`,
+	}
+	for path, expected := range errorsByPath {
+		order, vars, err = extractTemplateVars(path)
+		assert.EqualError(t, err, expected)
+		assert.Nil(t, order)
+		assert.Nil(t, vars)
+	}
 }
 
 func TestValidatePathParameters_RequiredHandledByBaseSchema(t *testing.T) {

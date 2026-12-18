@@ -169,9 +169,12 @@ func extractTemplateVars(pathKey string) ([]string, map[string]bool, error) {
 	var order []string
 	vars := make(map[string]bool)
 	for i := 0; i < len(indices); i += 2 {
-		inner := pathKey[indices[i]+1 : indices[i+1]-1]
-		name := strings.TrimSuffix(strings.TrimLeft(strings.SplitN(inner, ":", 2)[0], ".;"), "*")
-		if name != "" && !vars[name] {
+		parts := strings.SplitN(pathKey[indices[i]+1:indices[i+1]-1], ":", 2)
+		name := strings.TrimSuffix(strings.TrimLeft(parts[0], ".;"), "*")
+		if name == "" || (len(parts) == 2 && parts[1] == "") {
+			return nil, nil, fmt.Errorf("invalid route parameter in %q", pathKey)
+		}
+		if !vars[name] {
 			vars[name] = true
 			order = append(order, name)
 		}
@@ -212,7 +215,7 @@ func missingParameterError(pathKey, method, varName string, keyNode *yaml.Node) 
 func malformedTemplateError(pathKey string, err error, keyNode *yaml.Node) *liberrors.ValidationError {
 	return newPathParameterError(pathKey,
 		fmt.Sprintf("Path %q has a malformed template: %v", pathKey, err),
-		"Balance every '{' in the path with a matching '}'",
+		"Balance every '{' in the path with a matching '}', and give every template variable a name and, after ':', a pattern",
 		keyNode)
 }
 
