@@ -15,6 +15,7 @@ import (
 	"github.com/pb33f/jsonschema/v6"
 	"github.com/pb33f/jsonschema/v6/kind"
 	"github.com/pb33f/libopenapi"
+	"github.com/pb33f/libopenapi/datamodel"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 
@@ -426,22 +427,36 @@ func ValidateOpenAPIDocumentWithPrecompiled(doc libopenapi.Document, compiledSch
 	}
 
 	if options.ValidateDocumentPathParams {
-		model, modelErr := doc.BuildV3Model()
-
-		if model != nil {
-			validationErrors = append(validationErrors, validatePathParameters(&model.Model)...)
-		} else {
-			validationErrors = append(validationErrors, &liberrors.ValidationError{
-				ValidationType: helpers.Schema,
-				Message:        "Document does not pass path parameter validation",
-				Reason:         fmt.Sprintf("The document model could not be build: %v", modelErr),
-				HowToFix:       fmt.Sprintf("ensure the document is valid according to the OpenAPI %s spec", doc.GetVersion()),
-			})
-		}
+		validationErrors = append(validationErrors, validateDocumentPathParameters(doc, info)...)
 	}
 
 	if len(validationErrors) > 0 {
 		return false, validationErrors
 	}
 	return true, nil
+}
+
+func validateDocumentPathParameters(doc libopenapi.Document, info *datamodel.SpecInfo) []*liberrors.ValidationError {
+	if info.SpecFormat == datamodel.OAS2 {
+		model, modelErr := doc.BuildV2Model()
+		if model == nil {
+			return []*liberrors.ValidationError{pathParameterModelError(doc, modelErr)}
+		}
+		return validateSwaggerPathParameters(&model.Model)
+	}
+
+	model, modelErr := doc.BuildV3Model()
+	if model == nil {
+		return []*liberrors.ValidationError{pathParameterModelError(doc, modelErr)}
+	}
+	return validatePathParameters(&model.Model)
+}
+
+func pathParameterModelError(doc libopenapi.Document, modelErr error) *liberrors.ValidationError {
+	return &liberrors.ValidationError{
+		ValidationType: helpers.Schema,
+		Message:        "Document does not pass path parameter validation",
+		Reason:         fmt.Sprintf("The document model could not be build: %v", modelErr),
+		HowToFix:       fmt.Sprintf("ensure the document is valid according to the OpenAPI %s spec", doc.GetVersion()),
+	}
 }

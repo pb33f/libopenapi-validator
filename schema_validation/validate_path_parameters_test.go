@@ -4,12 +4,16 @@
 package schema_validation
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
 	"github.com/pb33f/libopenapi"
+	v2 "github.com/pb33f/libopenapi/datamodel/high/v2"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
+	lowv2 "github.com/pb33f/libopenapi/datamodel/low/v2"
+	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/testify/assert"
 	"github.com/pb33f/testify/require"
 
@@ -435,18 +439,6 @@ func TestValidatePathParameters_NilModelReturnsNil(t *testing.T) {
 	assert.Nil(t, validatePathParameters(&v3.Document{}))
 }
 
-func TestValidatePathItemParameters_NilPathItemReturnsNil(t *testing.T) {
-	assert.Nil(t, validatePathItemParameters("/pets/{petId}", nil, nil))
-}
-
-func TestPathKeyNodes_NilLowReturnsEmpty(t *testing.T) {
-	assert.Empty(t, pathKeyNodes(&v3.Document{}))
-}
-
-func TestPathItemIsEmpty_NilLowReturnsTrue(t *testing.T) {
-	assert.True(t, pathItemIsEmpty(&v3.PathItem{}))
-}
-
 func TestValidatePathParameters_RunWithModelError(t *testing.T) {
 	spec := `openapi: 3.1.0
 info:
@@ -599,7 +591,118 @@ paths:
 	wg.Wait()
 }
 
+type unbuildableDocument struct {
+	libopenapi.Document
+	err error
+}
+
+func (d unbuildableDocument) BuildV2Model() (*libopenapi.DocumentModel[v2.Swagger], error) {
+	return nil, d.err
+}
+
+func (d unbuildableDocument) BuildV3Model() (*libopenapi.DocumentModel[v3.Document], error) {
+	return nil, d.err
+}
+
 func TestValidatePathParameters_ModelCouldNotBeBuilt(t *testing.T) {
+	tests := []struct {
+		name string
+		spec string
+	}{
+		{name: "openapi 3", spec: validOpenAPISpec},
+		{name: "swagger 2", spec: validSwaggerSpec},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := libopenapi.NewDocument([]byte(tc.spec))
+			require.NoError(t, err)
+
+			broken := unbuildableDocument{Document: doc, err: errors.New("boom")}
+			valid, errs := ValidateOpenAPIDocument(broken, config.WithPathParameterDocumentValidation())
+
+			assert.False(t, valid)
+			require.Len(t, errs, 1)
+			assert.Equal(t, "The document model could not be build: boom", errs[0].Reason)
+		})
+	}
+}
+
+const validOpenAPISpec = `openapi: 3.1.0
+info:
+  title: Test
+  version: 1.0.0
+paths:
+  /pets/{petId}:
+    get:
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK`
+
+const validSwaggerSpec = `swagger: "2.0"
+info:
+  title: Test
+  version: 1.0.0
+paths:
+  /pets/{petId}:
+    get:
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          type: string
+      responses:
+        "200":
+          description: OK`
+
+func TestValidateSwaggerPathParameters_Valid(t *testing.T) {
+	valid, reasons := validateDocWithPathParams(t, validSwaggerSpec)
+	assert.True(t, valid)
+	assert.Empty(t, reasons)
+}
+
+func TestValidateSwaggerPathParameters_PathLevelAndRefParameters(t *testing.T) {
+	spec := `swagger: "2.0"
+info:
+  title: Test
+  version: 1.0.0
+parameters:
+  OwnerId:
+    name: ownerId
+    in: path
+    required: true
+    type: string
+paths:
+  /owners/{ownerId}/pets/{petId}:
+    parameters:
+      - $ref: '#/parameters/OwnerId'
+    get:
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          type: string
+        - name: limit
+          in: query
+          type: integer
+      responses:
+        "200":
+          description: OK
+  /owners/{ownerId}:
+    parameters:
+      - $ref: '#/parameters/OwnerId'`
+
+	valid, reasons := validateDocWithPathParams(t, spec)
+	assert.True(t, valid)
+	assert.Empty(t, reasons)
+}
+
+func TestValidateSwaggerPathParameters_MissingAndUnmatched(t *testing.T) {
 	spec := `swagger: "2.0"
 info:
   title: Test
@@ -607,18 +710,75 @@ info:
 paths:
   /pets/{petId}:
     get:
+      parameters:
+        - name: ownerId
+          in: path
+          required: true
+          type: string
       responses:
         "200":
-          description: OK`
+          description: OK
+  /owners/{ownerId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        type: string`
 
 	doc, err := libopenapi.NewDocument([]byte(spec))
 	require.NoError(t, err)
 
 	valid, errs := ValidateOpenAPIDocument(doc, config.WithPathParameterDocumentValidation())
-
 	assert.False(t, valid)
-	assert.Len(t, errs, 1)
-	assert.Contains(t, errs[0].Reason, "The document model could not be build")
+	require.Len(t, errs, 4)
+
+	assert.Equal(t, `The 'path' parameter "ownerId" defined in "/pets/{petId}" does not match any template variable in the path`, errs[0].Reason)
+	assert.Equal(t, 9, errs[0].SpecLine)
+	assert.Equal(t, "/paths/~1pets~1{petId}", errs[0].Context)
+
+	assert.Equal(t, `Path "/pets/{petId}" declares template variable "petId" but the get operation defines no corresponding 'path' parameter`, errs[1].Reason)
+	assert.Equal(t, 6, errs[1].SpecLine)
+
+	assert.Equal(t, `The 'path' parameter "id" defined in "/owners/{ownerId}" does not match any template variable in the path`, errs[2].Reason)
+	assert.Equal(t, 18, errs[2].SpecLine)
+
+	assert.Equal(t, `Path "/owners/{ownerId}" declares template variable "ownerId" but no corresponding 'path' parameter is defined`, errs[3].Reason)
+	assert.Equal(t, 16, errs[3].SpecLine)
+}
+
+func TestValidateSwaggerPathParameters_EmptyPathItemIsExempt(t *testing.T) {
+	spec := `{"swagger":"2.0","info":{"title":"Test","version":"1.0.0"},"paths":{"/test/{param}":{}}}`
+
+	valid, reasons := validateDocWithPathParams(t, spec)
+	assert.True(t, valid)
+	assert.Empty(t, reasons)
+}
+
+func TestValidateSwaggerPathParameters_NilModelReturnsNil(t *testing.T) {
+	assert.Nil(t, validateSwaggerPathParameters(nil))
+	assert.Nil(t, validateSwaggerPathParameters(&v2.Swagger{}))
+}
+
+func TestValidatePaths_SkipsItemsWithoutNodes(t *testing.T) {
+	items := orderedmap.New[string, *v2.PathItem]()
+	items.Set("/pets/{petId}", &v2.PathItem{Get: &v2.Operation{}})
+	items.Set("/owners/{ownerId}", nil)
+
+	assert.Nil(t, validateSwaggerPathParameters(&v2.Swagger{Paths: &v2.Paths{PathItems: items}}))
+}
+
+func TestPathNodes_NilMapReturnsEmpty(t *testing.T) {
+	keyNodes, valueNodes := pathNodes[*lowv2.PathItem](nil)
+	assert.Empty(t, keyNodes)
+	assert.Empty(t, valueNodes)
+}
+
+func TestPathParams(t *testing.T) {
+	v3Params := []*v3.Parameter{nil, {Name: "q", In: "query"}, {In: "path"}, {Name: "id", In: "path"}}
+	assert.Equal(t, []pathParam{{name: "id"}}, pathParams(v3Params, v3ParamFields))
+
+	v2Params := []*v2.Parameter{nil, {Name: "q", In: "query"}, {In: "path"}, {Name: "id", In: "path"}}
+	assert.Equal(t, []pathParam{{name: "id"}}, pathParams(v2Params, v2ParamFields))
 }
 
 func TestValidatePathParameters_CircularReferencesMustAlwaysFail(t *testing.T) {

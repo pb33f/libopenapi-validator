@@ -8,39 +8,110 @@ import (
 	"strings"
 
 	"github.com/pb33f/go-yaml"
+	v2 "github.com/pb33f/libopenapi/datamodel/high/v2"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
+	"github.com/pb33f/libopenapi/datamodel/low"
+	"github.com/pb33f/libopenapi/orderedmap"
 
 	liberrors "github.com/pb33f/libopenapi-validator/errors"
 	"github.com/pb33f/libopenapi-validator/helpers"
 )
+
+type pathParam struct {
+	name string
+	node *yaml.Node
+}
+
+type pathOperation struct {
+	method string
+	params []pathParam
+}
 
 func validatePathParameters(model *v3.Document) []*liberrors.ValidationError {
 	if model == nil || model.Paths == nil || model.Paths.PathItems == nil {
 		return nil
 	}
 
-	keyNodes := pathKeyNodes(model)
+	var keyNodes, valueNodes map[string]*yaml.Node
+	if lowModel := model.GoLow(); lowModel != nil && lowModel.Paths.Value != nil {
+		keyNodes, valueNodes = pathNodes(lowModel.Paths.Value.PathItems)
+	}
 
+	return validatePaths(model.Paths.PathItems, keyNodes, valueNodes, func(item *v3.PathItem) ([]pathParam, []pathOperation) {
+		var operations []pathOperation
+		for op := item.GetOperations().First(); op != nil; op = op.Next() {
+			operations = append(operations, pathOperation{method: op.Key(), params: pathParams(op.Value().Parameters, v3ParamFields)})
+		}
+		return pathParams(item.Parameters, v3ParamFields), operations
+	})
+}
+
+func validateSwaggerPathParameters(model *v2.Swagger) []*liberrors.ValidationError {
+	if model == nil || model.Paths == nil {
+		return nil
+	}
+
+	var keyNodes, valueNodes map[string]*yaml.Node
+	if lowModel := model.GoLow(); lowModel != nil && lowModel.Paths.Value != nil {
+		keyNodes, valueNodes = pathNodes(lowModel.Paths.Value.PathItems)
+	}
+
+	return validatePaths(model.Paths.PathItems, keyNodes, valueNodes, func(item *v2.PathItem) ([]pathParam, []pathOperation) {
+		var operations []pathOperation
+		for op := item.GetOperations().First(); op != nil; op = op.Next() {
+			operations = append(operations, pathOperation{method: op.Key(), params: pathParams(op.Value().Parameters, v2ParamFields)})
+		}
+		return pathParams(item.Parameters, v2ParamFields), operations
+	})
+}
+
+func v3ParamFields(p *v3.Parameter) (string, string, *yaml.Node) {
+	if lowParam := p.GoLow(); lowParam != nil {
+		return p.Name, p.In, lowParam.GetKeyNode()
+	}
+
+	return p.Name, p.In, nil
+}
+
+func v2ParamFields(p *v2.Parameter) (string, string, *yaml.Node) {
+	if lowParam := p.GoLow(); lowParam != nil {
+		return p.Name, p.In, lowParam.Name.KeyNode
+	}
+
+	return p.Name, p.In, nil
+}
+
+func validatePaths[T any](
+	items *orderedmap.Map[string, *T],
+	keyNodes, valueNodes map[string]*yaml.Node,
+	collect func(*T) ([]pathParam, []pathOperation),
+) []*liberrors.ValidationError {
 	var validationErrors []*liberrors.ValidationError
-	for pair := model.Paths.PathItems.First(); pair != nil; pair = pair.Next() {
+	for pair := orderedmap.First(items); pair != nil; pair = pair.Next() {
+		if pair.Value() == nil || pathItemIsEmpty(valueNodes[pair.Key()]) {
+			continue
+		}
+		params, operations := collect(pair.Value())
 		validationErrors = append(validationErrors,
-			validatePathItemParameters(pair.Key(), pair.Value(), keyNodes[pair.Key()])...)
+			validatePathItemParameters(pair.Key(), params, operations, keyNodes[pair.Key()])...)
 	}
 	return validationErrors
 }
 
-func validatePathItemParameters(pathKey string, pathItem *v3.PathItem, keyNode *yaml.Node) []*liberrors.ValidationError {
-	if pathItem == nil {
-		return nil
+func pathParams[P any](params []*P, fields func(*P) (string, string, *yaml.Node)) []pathParam {
+	var result []pathParam
+	for _, p := range params {
+		if p == nil {
+			continue
+		}
+		if name, in, node := fields(p); in == helpers.Path && name != "" {
+			result = append(result, pathParam{name: name, node: node})
+		}
 	}
+	return result
+}
 
-	if pathItemIsEmpty(pathItem) {
-		return nil
-	}
-
-	operations := pathItem.GetOperations()
-	hasOperations := operations != nil && operations.Len() > 0
-
+func validatePathItemParameters(pathKey string, params []pathParam, operations []pathOperation, keyNode *yaml.Node) []*liberrors.ValidationError {
 	templateVarOrder, templateVars, templateErr := extractTemplateVars(pathKey)
 	if templateErr != nil {
 		return []*liberrors.ValidationError{malformedTemplateError(pathKey, templateErr, keyNode)}
@@ -49,33 +120,29 @@ func validatePathItemParameters(pathKey string, pathItem *v3.PathItem, keyNode *
 	var errs []*liberrors.ValidationError
 
 	reportedExtra := make(map[string]bool)
-	checkExtra := func(params []*v3.Parameter) {
+	checkExtra := func(params []pathParam) {
 		for _, p := range params {
-			if p == nil || p.In != helpers.Path || p.Name == "" {
-				continue
-			}
-			if !templateVars[p.Name] && !reportedExtra[p.Name] {
-				reportedExtra[p.Name] = true
+			if !templateVars[p.name] && !reportedExtra[p.name] {
+				reportedExtra[p.name] = true
 				errs = append(errs, unmatchedParameterError(pathKey, p, keyNode))
 			}
 		}
 	}
 
-	pathLevelParams := pathParamNames(pathItem.Parameters)
-	checkExtra(pathItem.Parameters)
+	pathLevelParams := pathParamNames(params)
+	checkExtra(params)
 
-	if hasOperations {
-		for op := operations.First(); op != nil; op = op.Next() {
-			operation := op.Value()
-			checkExtra(operation.Parameters)
+	if len(operations) > 0 {
+		for _, operation := range operations {
+			checkExtra(operation.params)
 
-			effective := pathParamNames(operation.Parameters)
+			effective := pathParamNames(operation.params)
 			for name := range pathLevelParams {
 				effective[name] = true
 			}
 			for _, name := range templateVarOrder {
 				if !effective[name] {
-					errs = append(errs, missingParameterError(pathKey, op.Key(), name, keyNode))
+					errs = append(errs, missingParameterError(pathKey, operation.method, name, keyNode))
 				}
 			}
 		}
@@ -90,14 +157,8 @@ func validatePathItemParameters(pathKey string, pathItem *v3.PathItem, keyNode *
 	return errs
 }
 
-func pathItemIsEmpty(pathItem *v3.PathItem) bool {
-	if low := pathItem.GoLow(); low != nil {
-		if root := low.GetRootNode(); root != nil {
-			return len(root.Content) == 0
-		}
-	}
-
-	return true
+func pathItemIsEmpty(valueNode *yaml.Node) bool {
+	return valueNode == nil || len(valueNode.Content) == 0
 }
 
 func extractTemplateVars(pathKey string) ([]string, map[string]bool, error) {
@@ -118,27 +179,22 @@ func extractTemplateVars(pathKey string) ([]string, map[string]bool, error) {
 	return order, vars, nil
 }
 
-func pathParamNames(params []*v3.Parameter) map[string]bool {
+func pathParamNames(params []pathParam) map[string]bool {
 	names := make(map[string]bool)
 	for _, p := range params {
-		if p != nil && p.In == helpers.Path && p.Name != "" {
-			names[p.Name] = true
-		}
+		names[p.name] = true
 	}
 	return names
 }
 
-func pathKeyNodes(model *v3.Document) map[string]*yaml.Node {
-	nodes := make(map[string]*yaml.Node)
-	low := model.GoLow()
-	if low == nil || low.Paths.Value == nil || low.Paths.Value.PathItems == nil {
-		return nodes
+func pathNodes[T any](items *orderedmap.Map[low.KeyReference[string], low.ValueReference[T]]) (map[string]*yaml.Node, map[string]*yaml.Node) {
+	keyNodes := make(map[string]*yaml.Node)
+	valueNodes := make(map[string]*yaml.Node)
+	for pair := orderedmap.First(items); pair != nil; pair = pair.Next() {
+		keyNodes[pair.Key().Value] = pair.Key().KeyNode
+		valueNodes[pair.Key().Value] = pair.Value().ValueNode
 	}
-	for pair := low.Paths.Value.PathItems.First(); pair != nil; pair = pair.Next() {
-		key := pair.Key()
-		nodes[key.Value] = key.KeyNode
-	}
-	return nodes
+	return keyNodes, valueNodes
 }
 
 func missingParameterError(pathKey, method, varName string, keyNode *yaml.Node) *liberrors.ValidationError {
@@ -160,15 +216,15 @@ func malformedTemplateError(pathKey string, err error, keyNode *yaml.Node) *libe
 		keyNode)
 }
 
-func unmatchedParameterError(pathKey string, param *v3.Parameter, keyNode *yaml.Node) *liberrors.ValidationError {
+func unmatchedParameterError(pathKey string, param pathParam, keyNode *yaml.Node) *liberrors.ValidationError {
 	node := keyNode
-	if param != nil && param.GoLow() != nil && param.GoLow().GetKeyNode() != nil {
-		node = param.GoLow().GetKeyNode()
+	if param.node != nil {
+		node = param.node
 	}
 	return newPathParameterError(pathKey,
 		fmt.Sprintf("The 'path' parameter %q defined in %q does not match any template variable in the path",
-			param.Name, pathKey),
-		fmt.Sprintf("Remove the %q parameter, or add a matching {%s} template variable to the path", param.Name, param.Name),
+			param.name, pathKey),
+		fmt.Sprintf("Remove the %q parameter, or add a matching {%s} template variable to the path", param.name, param.name),
 		node)
 }
 
