@@ -632,6 +632,36 @@ func TestRouterBasePathEndsOnSegmentBoundary(t *testing.T) {
 	assert.NotNil(t, route.Server)
 }
 
+func TestRouterRegexFallbackOnMethodMismatch(t *testing.T) {
+	spec := `openapi: 3.1.0
+info: {title: custom-methods, version: 1.0.0}
+paths:
+  /beta/operations/{name}:
+    get: {responses: {"200": {description: ok}}}
+  /beta/operations/{name}:cancel:
+    post: {responses: {"200": {description: ok}}}
+`
+	r := NewRouter(model(t, spec))
+	t.Cleanup(r.Release)
+
+	route, err := r.FindRoute(httptestRequest(http.MethodPost, "http://example.com/beta/operations/abc:cancel"))
+	require.NoError(t, err)
+	require.NotNil(t, route)
+	assert.Equal(t, "/beta/operations/{name}:cancel", route.Path)
+	assert.Equal(t, "abc", route.PathParams["name"])
+	assert.NotNil(t, route.Operation)
+
+	getRoute, err := r.FindRoute(httptestRequest(http.MethodGet, "http://example.com/beta/operations/abc"))
+	require.NoError(t, err)
+	assert.Equal(t, "/beta/operations/{name}", getRoute.Path)
+	assert.Equal(t, "abc", getRoute.PathParams["name"])
+
+	missRoute, err := r.FindRoute(httptestRequest(http.MethodDelete, "http://example.com/beta/operations/abc:cancel"))
+	require.ErrorIs(t, err, ErrMethodNotAllowed)
+	require.NotNil(t, missRoute)
+	assert.Nil(t, missRoute.Operation)
+}
+
 func httptestRequest(method, target string) *http.Request {
 	parsed, err := url.Parse(target)
 	if err != nil {
