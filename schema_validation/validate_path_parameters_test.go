@@ -123,6 +123,98 @@ paths:
 	assert.Contains(t, reasons[0], "does not match any template variable")
 }
 
+func TestValidatePathParameters_RouterTemplateShapes(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+	}{
+		{name: "regex constraint", path: "/orders/{id:[0-9]+}"},
+		{name: "nested braces", path: "/orders/{id:[0-9]{3}}"},
+		{name: "matrix prefix", path: "/orders/{;id}"},
+		{name: "label prefix", path: "/orders/{.id}"},
+		{name: "explode suffix", path: "/orders/{id*}"},
+		{name: "matrix prefix with explode", path: "/orders/{;id*}"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := fmt.Sprintf(`openapi: 3.1.0
+info:
+  title: Test
+  version: 1.0.0
+paths:
+  "%s":
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK`, tc.path)
+
+			valid, reasons := validateDocWithPathParams(t, spec)
+			assert.True(t, valid)
+			assert.Empty(t, reasons)
+		})
+	}
+}
+
+func TestValidatePathParameters_RouterTemplateShapeMissingParameter(t *testing.T) {
+	spec := `openapi: 3.1.0
+info:
+  title: Test
+  version: 1.0.0
+paths:
+  /orders/{id:[0-9]{3}}:
+    get:
+      responses:
+        "200":
+          description: OK`
+
+	valid, reasons := validateDocWithPathParams(t, spec)
+	assert.False(t, valid)
+	require.Len(t, reasons, 1)
+	assert.Contains(t, reasons[0], `template variable "id"`)
+}
+
+func TestValidatePathParameters_MalformedTemplate(t *testing.T) {
+	spec := `openapi: 3.1.0
+info:
+  title: Test
+  version: 1.0.0
+paths:
+  "/orders/{id":
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK`
+
+	valid, reasons := validateDocWithPathParams(t, spec)
+	assert.False(t, valid)
+	require.Len(t, reasons, 1)
+	assert.Equal(t, `Path "/orders/{id" has a malformed template: unbalanced braces in "/orders/{id"`, reasons[0])
+}
+
+func TestExtractTemplateVars(t *testing.T) {
+	order, vars, err := extractTemplateVars("/a/{x:[a-z]{2}}/b/{;y*}/c/{.z}/d/{x}/e/{}/f/{:[0-9]+}")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"x", "y", "z"}, order)
+	assert.Equal(t, map[string]bool{"x": true, "y": true, "z": true}, vars)
+
+	order, vars, err = extractTemplateVars("/a/{x}}")
+	assert.EqualError(t, err, `unbalanced braces in "/a/{x}}"`)
+	assert.Nil(t, order)
+	assert.Nil(t, vars)
+}
+
 func TestValidatePathParameters_RequiredHandledByBaseSchema(t *testing.T) {
 	spec := `openapi: 3.1.0
 info:

@@ -5,7 +5,7 @@ package schema_validation
 
 import (
 	"fmt"
-	"regexp"
+	"strings"
 
 	"github.com/pb33f/go-yaml"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
@@ -13,8 +13,6 @@ import (
 	liberrors "github.com/pb33f/libopenapi-validator/errors"
 	"github.com/pb33f/libopenapi-validator/helpers"
 )
-
-var pathTemplateVarRegex = regexp.MustCompile(`\{([^}]+)\}`)
 
 func validatePathParameters(model *v3.Document) []*liberrors.ValidationError {
 	if model == nil || model.Paths == nil || model.Paths.PathItems == nil {
@@ -43,7 +41,10 @@ func validatePathItemParameters(pathKey string, pathItem *v3.PathItem, keyNode *
 	operations := pathItem.GetOperations()
 	hasOperations := operations != nil && operations.Len() > 0
 
-	templateVarOrder, templateVars := extractTemplateVars(pathKey)
+	templateVarOrder, templateVars, templateErr := extractTemplateVars(pathKey)
+	if templateErr != nil {
+		return []*liberrors.ValidationError{malformedTemplateError(pathKey, templateErr, keyNode)}
+	}
 
 	var errs []*liberrors.ValidationError
 
@@ -99,16 +100,22 @@ func pathItemIsEmpty(pathItem *v3.PathItem) bool {
 	return true
 }
 
-func extractTemplateVars(pathKey string) ([]string, map[string]bool) {
+func extractTemplateVars(pathKey string) ([]string, map[string]bool, error) {
+	indices, err := helpers.BraceIndices(pathKey)
+	if err != nil {
+		return nil, nil, err
+	}
 	var order []string
 	vars := make(map[string]bool)
-	for _, match := range pathTemplateVarRegex.FindAllStringSubmatch(pathKey, -1) {
-		if len(match) > 1 && match[1] != "" && !vars[match[1]] {
-			vars[match[1]] = true
-			order = append(order, match[1])
+	for i := 0; i < len(indices); i += 2 {
+		inner := pathKey[indices[i]+1 : indices[i+1]-1]
+		name := strings.TrimSuffix(strings.TrimLeft(strings.SplitN(inner, ":", 2)[0], ".;"), "*")
+		if name != "" && !vars[name] {
+			vars[name] = true
+			order = append(order, name)
 		}
 	}
-	return order, vars
+	return order, vars, nil
 }
 
 func pathParamNames(params []*v3.Parameter) map[string]bool {
@@ -143,6 +150,13 @@ func missingParameterError(pathKey, method, varName string, keyNode *yaml.Node) 
 	}
 	return newPathParameterError(pathKey, reason,
 		fmt.Sprintf("Add a parameter with name: %s, in: path, required: true to the path item or operation", varName),
+		keyNode)
+}
+
+func malformedTemplateError(pathKey string, err error, keyNode *yaml.Node) *liberrors.ValidationError {
+	return newPathParameterError(pathKey,
+		fmt.Sprintf("Path %q has a malformed template: %v", pathKey, err),
+		"Balance every '{' in the path with a matching '}'",
 		keyNode)
 }
 
