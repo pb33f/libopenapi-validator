@@ -826,12 +826,23 @@ func TestValidateSwaggerPathParameters_NilModelReturnsNil(t *testing.T) {
 	assert.Nil(t, validateSwaggerPathParameters(&v2.Swagger{}))
 }
 
-func TestValidatePaths_SkipsItemsWithoutNodes(t *testing.T) {
-	items := orderedmap.New[string, *v2.PathItem]()
-	items.Set("/pets/{petId}", &v2.PathItem{Get: &v2.Operation{}})
-	items.Set("/owners/{ownerId}", nil)
+func TestValidatePaths_ChecksItemsWithoutNodes(t *testing.T) {
+	v2Items := orderedmap.New[string, *v2.PathItem]()
+	v2Items.Set("/pets/{petId}", &v2.PathItem{Get: &v2.Operation{}})
+	v2Items.Set("/owners/{ownerId}", nil)
 
-	assert.Nil(t, validateSwaggerPathParameters(&v2.Swagger{Paths: &v2.Paths{PathItems: items}}))
+	errs := validateSwaggerPathParameters(&v2.Swagger{Paths: &v2.Paths{PathItems: v2Items}})
+	require.Len(t, errs, 1)
+	assert.Equal(t, `Path "/pets/{petId}" declares template variable "petId" but the get operation defines no corresponding 'path' parameter`, errs[0].Reason)
+	assert.Equal(t, 0, errs[0].SpecLine)
+
+	v3Items := orderedmap.New[string, *v3.PathItem]()
+	v3Items.Set("/pets/{petId}", &v3.PathItem{Summary: "pets"})
+
+	errs = validatePathParameters(&v3.Document{Paths: &v3.Paths{PathItems: v3Items}})
+	require.Len(t, errs, 1)
+	assert.Equal(t, `Path "/pets/{petId}" declares template variable "petId" but no corresponding 'path' parameter is defined`, errs[0].Reason)
+	assert.Equal(t, 0, errs[0].SpecLine)
 }
 
 func TestPathNodes_NilMapReturnsEmpty(t *testing.T) {

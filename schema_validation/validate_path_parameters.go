@@ -158,7 +158,7 @@ func validatePathItemParameters(pathKey string, params []pathParam, operations [
 }
 
 func pathItemIsEmpty(valueNode *yaml.Node) bool {
-	return valueNode == nil || len(valueNode.Content) == 0
+	return valueNode != nil && len(valueNode.Content) == 0
 }
 
 func extractTemplateVars(pathKey string) ([]string, map[string]bool, error) {
