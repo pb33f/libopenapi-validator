@@ -746,3 +746,21 @@ components:
 		})
 	}
 }
+
+func TestValidateRequestSchema_StandaloneSchemaLocation(t *testing.T) {
+	// Constructing a schema directly from its low-level model omits the parent proxy.
+	parsed := parseSchemaFromSpec(t, "minimum: 1", 3.1)
+	schema := base.NewSchema(parsed.GoLow())
+	require.Nil(t, schema.ParentProxy)
+
+	valid, errs := ValidateRequestSchema(&ValidateRequestSchemaInput{
+		Request: postRequestWithBody("0"),
+		Schema:  schema,
+		Version: 3.1,
+	})
+	require.False(t, valid)
+	require.Len(t, errs, 1)
+	require.NotEmpty(t, errs[0].SchemaValidationErrors)
+	assert.Equal(t, 1, errs[0].SpecLine)
+	assert.Zero(t, errs[0].SpecCol)
+}
