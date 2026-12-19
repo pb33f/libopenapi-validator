@@ -49,6 +49,18 @@ func readAndResetRequestBody(request *http.Request) []byte {
 	return body
 }
 
+func requestSchemaLocation(schema *base.Schema) (int, int) {
+	if low := schema.GoLow(); low != nil && low.Type.KeyNode != nil {
+		return low.Type.KeyNode.Line, low.Type.KeyNode.Column
+	}
+	if schema.ParentProxy != nil {
+		if key := schema.ParentProxy.GetSchemaKeyNode(); key != nil {
+			return key.Line, key.Column
+		}
+	}
+	return 1, 0
+}
+
 // ValidateRequestSchema will validate a http.Request pointer against a schema.
 // If validation fails, it will return a list of validation errors as the second return value.
 // The schema will be stored and reused from cache if available, otherwise it will be compiled on each call.
@@ -169,20 +181,7 @@ func validateRequestSchema(input *ValidateRequestSchemaInput, validationOptions 
 			return true, nil
 		}
 
-		line := 1
-		col := 0
-		if schema.ParentProxy != nil {
-			if keyNode := schema.ParentProxy.GetSchemaKeyNode(); keyNode != nil {
-				line = keyNode.Line
-				col = keyNode.Column
-			}
-		}
-		if schema.Type != nil {
-			if low := schema.GoLow(); low != nil && low.Type.KeyNode != nil {
-				line = low.Type.KeyNode.Line
-				col = low.Type.KeyNode.Column
-			}
-		}
+		line, col := requestSchemaLocation(schema)
 
 		validationErrors = append(validationErrors, &liberrors.ValidationError{
 			ValidationType:    helpers.RequestBodyValidation,
@@ -283,12 +282,7 @@ func validateRequestSchema(input *ValidateRequestSchemaInput, validationOptions 
 			}
 		}
 
-		line := 1
-		col := 0
-		if low := schema.GoLow(); low != nil && low.Type.KeyNode != nil {
-			line = low.Type.KeyNode.Line
-			col = low.Type.KeyNode.Column
-		}
+		line, col := requestSchemaLocation(schema)
 
 		// add the error to the list
 		validationErrors = append(validationErrors, &liberrors.ValidationError{

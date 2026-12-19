@@ -699,3 +699,50 @@ func TestValidateRequestSchema_NilParentProxy(t *testing.T) {
 	assert.False(t, valid)
 	assert.NotEmpty(t, errs)
 }
+
+func TestValidateRequestSchema_ComposedSchemaLocation(t *testing.T) {
+	const spec = `openapi: 3.0.0
+paths:
+  /pets:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Pet'
+          application/yaml:
+            schema:
+              $ref: '#/components/schemas/Pet'
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        id:
+          type: integer`
+	doc, err := libopenapi.NewDocument([]byte(spec))
+	require.NoError(t, err)
+	model, err := doc.BuildV3Model()
+	require.NoError(t, err)
+	content := model.Model.Paths.PathItems.GetOrZero("/pets").Post.RequestBody.Content
+	for _, tc := range []struct {
+		mediaType string
+		line, col int
+	}{
+		{"application/json", 8, 13},
+		{"application/yaml", 17, 7},
+	} {
+		t.Run(tc.mediaType, func(t *testing.T) {
+			valid, errs := ValidateRequestSchema(&ValidateRequestSchemaInput{
+				Request: postRequestWithBody(`{"id":"bad"}`),
+				Schema:  content.GetOrZero(tc.mediaType).Schema.Schema(),
+				Version: 3.0,
+			})
+			require.False(t, valid)
+			require.Len(t, errs, 1)
+			assert.Equal(t, tc.line, errs[0].SpecLine)
+			assert.Equal(t, tc.col, errs[0].SpecCol)
+		})
+	}
+}
