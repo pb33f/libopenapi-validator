@@ -109,7 +109,7 @@ func validateResponseHeaders(
 	for h, header := range locatedHeaders {
 		if header.model.Schema != nil {
 			if schema := header.model.Schema.Schema(); schema != nil {
-				for _, headerValue := range header.value {
+				for _, headerValue := range fieldValues(h, header.value) {
 					validationErrors = append(validationErrors,
 						validateHeaderValue(headerValue, schema, header.model.Explode, h, options)...)
 				}
@@ -153,6 +153,15 @@ func validateResponseHeaders(
 // header named Content-Type SHALL be ignored, because the response's content map describes it.
 func ignoredResponseHeader(name string) bool {
 	return strings.EqualFold(name, helpers.ContentTypeHeader)
+}
+
+// fieldValues joins repeated field lines into one comma-separated value (RFC 9110, section 5.2),
+// except Set-Cookie, whose lines cannot be combined (RFC 9110, section 5.3).
+func fieldValues(name string, lines []string) []string {
+	if len(lines) < 2 || strings.EqualFold(name, "Set-Cookie") {
+		return lines
+	}
+	return []string{strings.Join(lines, helpers.Comma)}
 }
 
 // validateHeaderValue validates a header value against its schema. Header values are text that can

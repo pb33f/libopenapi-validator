@@ -4,8 +4,11 @@
 package responses
 
 import (
+	"bufio"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/libopenapi"
@@ -448,5 +451,71 @@ paths:
 		response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Rate": {value}}}
 		ok, errors := ValidateResponseHeaders(request, response, headers, "/things", "200")
 		assert.Equal(t, valid, ok, "%s: %v", value, errors)
+	}
+}
+
+func TestValidateResponseHeaders_RepeatedValues(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		header string
+		schema string
+		values []string
+		valid  bool
+	}{
+		{name: "single integer", schema: `{type: integer}`, values: []string{"1"}, valid: true},
+		{name: "integer duplicates", schema: `{type: integer}`, values: []string{"1", "2"}},
+		{name: "integer invalid second", schema: `{type: integer}`, values: []string{"1", "bad"}},
+		{name: "string list preserves order", schema: `{type: string, pattern: '^first,second$'}`, values: []string{"first", "second"}, valid: true},
+		{name: "string list wrong order", schema: `{type: string, pattern: '^first,second$'}`, values: []string{"second", "first"}},
+		{name: "integer list", schema: `{type: array, items: {type: integer}}`, values: []string{"1", "2"}, valid: true},
+		{name: "list too long across lines", schema: `{type: array, items: {type: integer}, maxItems: 3}`, values: []string{"1,2", "3,4"}},
+		{name: "list invalid second", schema: `{type: array, items: {type: integer}}`, values: []string{"1", "bad"}},
+		{name: "object split across lines", schema: `{type: object, required: [a, b], properties: {a: {type: integer}, b: {type: integer}}}`, values: []string{"a,1", "b,2"}, valid: true},
+		{name: "object invalid second", schema: `{type: object, properties: {a: {type: integer}, b: {type: integer}}}`, values: []string{"a,1", "b,bad"}},
+		{name: "set-cookie lines stay separate", header: "Set-Cookie", schema: `{type: string, pattern: '^[a-z]+=[a-z]+$'}`, values: []string{"a=b", "c=d"}, valid: true},
+		{name: "set-cookie invalid second", header: "Set-Cookie", schema: `{type: string, pattern: '^[a-z]+=[a-z]+$'}`, values: []string{"a=b", "bad"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := tc.header
+			if name == "" {
+				name = "X-Values"
+			}
+			spec := fmt.Sprintf(`openapi: 3.1.0
+info: {title: Repeated headers, version: '1'}
+paths:
+  /items:
+    get:
+      responses:
+        '200':
+          description: OK
+          headers:
+            %s:
+              schema: %s
+`, name, tc.schema)
+			doc, err := libopenapi.NewDocument([]byte(spec))
+			require.NoError(t, err)
+			m, err := doc.BuildV3Model()
+			require.NoError(t, err)
+			headers := m.Model.Paths.PathItems.GetOrZero("/items").Get.Responses.Codes.GetOrZero("200").Headers
+			request, _ := http.NewRequest(http.MethodGet, "https://things.com/items", nil)
+
+			// Parse actual field lines, including differently cased names.
+			raw := "HTTP/1.1 200 OK\r\n"
+			for i, value := range tc.values {
+				line := name
+				if i%2 == 1 {
+					line = strings.ToLower(name)
+				}
+				raw += line + ": " + value + "\r\n"
+			}
+			response, err := http.ReadResponse(bufio.NewReader(strings.NewReader(raw+"\r\n")), request)
+			require.NoError(t, err)
+
+			valid, errors := ValidateResponseHeaders(request, response, headers, "/items", "200")
+			assert.Equal(t, tc.valid, valid, errors)
+			if !tc.valid {
+				assert.NotEmpty(t, errors)
+			}
+		})
 	}
 }
