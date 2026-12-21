@@ -215,7 +215,22 @@ func ValidateQueryArray(
 			case helpers.String:
 
 				// will it float?
+				numErrors := len(validationErrors)
 				checkEnum(item, nil)
+				if !contentWrapped && len(validationErrors) == numErrors {
+					validationErrors = append(validationErrors,
+						validateSingleParameterSchemaAt(itemsSchema,
+							item,
+							"Query array parameter",
+							"The query parameter (which is an array)",
+							param.Name,
+							helpers.ParameterValidation,
+							helpers.ParameterValidationQuery,
+							validationOptions,
+							pathTemplate,
+							operation,
+							"/items")...)
+				}
 			}
 		}
 	}

@@ -250,6 +250,7 @@ components:
 		"",
 		"",
 		"",
+		"",
 	)
 
 	require.Len(t, validationErrors, 1)
@@ -284,6 +285,7 @@ components:
 		"filter",
 		helpers.ParameterValidation,
 		helpers.Query,
+		"",
 		"",
 		"",
 		"",

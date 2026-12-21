@@ -47,6 +47,23 @@ func ValidateSingleParameterSchema(
 	pathTemplate string,
 	operation string,
 ) (validationErrors []*errors.ValidationError) {
+	return validateSingleParameterSchemaAt(schema, rawObject, entity, reasonEntity, name,
+		validationType, subValType, o, pathTemplate, operation, "")
+}
+
+func validateSingleParameterSchemaAt(
+	schema *base.Schema,
+	rawObject any,
+	entity string,
+	reasonEntity string,
+	name string,
+	validationType string,
+	subValType string,
+	o *config.ValidationOptions,
+	pathTemplate string,
+	operation string,
+	schemaPointer string,
+) (validationErrors []*errors.ValidationError) {
 	jsch, referenceSchema, validationErrors := compileParameterValidationSchema(
 		schema, o, entity, reasonEntity, name, validationType, subValType,
 	)
@@ -60,7 +77,7 @@ func ValidateSingleParameterSchema(
 	if stdError.As(scErrs, &werras) {
 		validationErrors = formatJsonSchemaValidationError(
 			schema, werras, entity, reasonEntity, name,
-			validationType, subValType, pathTemplate, operation, referenceSchema,
+			validationType, subValType, pathTemplate, operation, referenceSchema, schemaPointer,
 		)
 	}
 	return validationErrors
@@ -192,7 +209,7 @@ func ValidateParameterSchema(
 	if stdError.As(scErrs, &werras) {
 		validationErrors = formatJsonSchemaValidationError(
 			schema, werras, entity, reasonEntity, name,
-			validationType, subValType, "", "", referenceSchema,
+			validationType, subValType, "", "", referenceSchema, "",
 		)
 	}
 
@@ -299,6 +316,7 @@ func formatJsonSchemaValidationError(
 	pathTemplate string,
 	operation string,
 	referenceSchema string,
+	schemaPointer string,
 ) (validationErrors []*errors.ValidationError) {
 	// flatten the validationErrors
 	schFlatErrs := helpers.FlattenSchemaOutputErrors(scErrs.DetailedOutput())
@@ -315,7 +333,7 @@ func formatJsonSchemaValidationError(
 		keywordLocation := er.KeywordLocation
 		if pathTemplate != "" && operation != "" && validationType == helpers.ParameterValidation {
 			// er.KeywordLocation is relative to the schema (e.g., "/minLength" or "/enum")
-			keyword := strings.TrimPrefix(er.KeywordLocation, "/")
+			keyword := strings.TrimPrefix(schemaPointer+er.KeywordLocation, "/")
 			keywordLocation = helpers.ConstructParameterJSONPointer(pathTemplate, operation, name, keyword)
 		}
 

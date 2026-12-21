@@ -1285,6 +1285,80 @@ paths:
 	assert.Equal(t, "Instead of 'haddock', use one of the allowed values: 'cod, halibut'", errors[0].HowToFix)
 }
 
+func TestNewValidator_QueryParamArrayStringItemFormat(t *testing.T) {
+	spec := `openapi: 3.1.0
+paths:
+  /a/fishy/on/a/dishy:
+    get:
+      parameters:
+        - name: fishy
+          in: query
+          required: true
+          schema:
+            type: array
+            items:
+              type: string
+              format: uuid
+      operationId: locateFishy
+`
+
+	doc, _ := libopenapi.NewDocument([]byte(spec))
+
+	m, _ := doc.BuildV3Model()
+
+	v := NewParameterValidator(&m.Model, config.WithFormatAssertions())
+
+	request, _ := http.NewRequest(http.MethodGet,
+		"https://things.com/a/fishy/on/a/dishy?fishy=0b6f4a52-3c1e-4d5a-8f7b-9e2d1c0a3b4c&fishy=not-a-uuid", nil)
+
+	valid, errors := v.ValidateQueryParams(request)
+	assert.False(t, valid)
+	require.Len(t, errors, 1)
+	require.Len(t, errors[0].SchemaValidationErrors, 1)
+	assert.Contains(t, errors[0].SchemaValidationErrors[0].Reason, "'not-a-uuid' is not valid uuid")
+	assert.Equal(t, "/paths/a~1fishy~1on~1a~1dishy/get/parameters/fishy/schema/items/format",
+		errors[0].SchemaValidationErrors[0].KeywordLocation)
+
+	request, _ = http.NewRequest(http.MethodGet,
+		"https://things.com/a/fishy/on/a/dishy?fishy=0b6f4a52-3c1e-4d5a-8f7b-9e2d1c0a3b4c&fishy=5b3e9a1e-1d7f-4f4a-9a3e-2c6f0b8d9e11", nil)
+
+	valid, errors = v.ValidateQueryParams(request)
+	assert.True(t, valid)
+	assert.Empty(t, errors)
+}
+
+func TestNewValidator_QueryParamContentArrayIsOneUndecodedItem(t *testing.T) {
+	spec := `openapi: 3.1.0
+paths:
+  /a/fishy/on/a/dishy:
+    get:
+      parameters:
+        - name: fishy
+          in: query
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+                  format: uuid
+      operationId: locateFishy
+`
+
+	doc, _ := libopenapi.NewDocument([]byte(spec))
+
+	m, _ := doc.BuildV3Model()
+
+	v := NewParameterValidator(&m.Model, config.WithFormatAssertions())
+
+	request, _ := http.NewRequest(http.MethodGet,
+		"https://things.com/a/fishy/on/a/dishy?fishy=%5B%220b6f4a52-3c1e-4d5a-8f7b-9e2d1c0a3b4c%22%5D", nil)
+
+	valid, errors := v.ValidateQueryParams(request)
+	assert.True(t, valid, "a content-wrapped array arrives as one undecoded item, which is not a string item")
+	assert.Empty(t, errors)
+}
+
 func TestNewValidator_QueryParamInvalidTypeArrayIntegerEnum(t *testing.T) {
 	spec := `openapi: 3.1.0
 paths:
