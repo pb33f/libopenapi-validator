@@ -13,6 +13,7 @@ import (
 
 func TestLocateSchemaPropertyNodeByJSONPath_BadNode(t *testing.T) {
 	assert.Nil(t, LocateSchemaPropertyNodeByJSONPath(nil, ""))
+	assert.Nil(t, LocateSchemaPropertyNodeByJSONPath(nil, "/components"))
 }
 
 func TestLocateSchemaPropertyNode_EmptyPath(t *testing.T) {
@@ -56,6 +57,60 @@ func TestLocateSchemaPropertyNodeByJSONPath_PreservesHashInLocalPointerNames(t *
 
 	require.NotNil(t, located)
 	assert.Equal(t, "string", located.Value)
+}
+
+// Names in a document reach the locator inside a location. They are keys to look up, whatever they contain.
+func TestLocateSchemaPropertyNodeByJSONPath_NamesAreNotQueries(t *testing.T) {
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(`paths:
+  /x: {get: decoy}
+  "/x']..*['get": {get: injected}
+  "/it's": {get: quote}
+  /~user: {get: tilde}
+  /100%: {get: percent}
+  /a b+c: {get: space and plus}
+  "": {get: empty}
+responses:
+  '5': number
+list: [zero, one]`), &root))
+	many := &yaml.Node{Kind: yaml.SequenceNode}
+	for range 150 {
+		many.Content = append(many.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "many"})
+	}
+	root.Content[0].Content = append(root.Content[0].Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "many"}, many)
+
+	for location, expected := range map[string]string{
+		"/paths/~1x']..*['get/get":            "injected",
+		"#/paths/~1x%27%5D..%2A%5B%27get/get": "injected",
+		"/paths/~1it's/get":                   "quote",
+		"/paths/~1~0user/get":                 "tilde",
+		"/paths/~1100%/get":                   "percent",
+		"#/paths/~1100%25/get":                "percent",
+		"#/paths/~1a%20b+c/get":               "space and plus",
+		"/paths//get":                         "empty",
+		"/responses/5":                        "number",
+		"/list/1":                             "one",
+		"list/1":                              "one",
+		"/many/149":                           "many",
+		"/list/2":                             "",
+		"/list/-1":                            "",
+		"/list/one":                           "",
+		"/list/1/none":                        "",
+		"/paths/~1x']..*":                     "",
+		"/paths/*/get":                        "",
+		"#":                                   "",
+		"#/":                                  "",
+	} {
+		// the document node and the node inside it are both accepted.
+		for _, doc := range []*yaml.Node{&root, root.Content[0]} {
+			located := LocateSchemaPropertyNodeByJSONPath(doc, location)
+			if expected == "" {
+				assert.Nil(t, located, location)
+			} else if assert.NotNil(t, located, location) {
+				assert.Equal(t, expected, located.Value, location)
+			}
+		}
+	}
 }
 
 func TestLocateSchemaPropertyNodeByJSONPathWithResources_UsesExternalResourceNode(t *testing.T) {

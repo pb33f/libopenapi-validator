@@ -6,6 +6,7 @@ package schema_validation
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -60,6 +61,24 @@ func TestValidateDocument_Invalid31(t *testing.T) {
 		assert.NotEqual(t, "validation failed", failure.Reason)
 	}
 	assert.ElementsMatch(t, []string{"$.info.contact.invalid", "$.info.license", "$.info.license.invalid", "$.info.title"}, fields)
+}
+
+// A path name is part of the location of every error below it. This one closes the name and goes on with a query that
+// takes about ten times longer for each "..*" in it: seven seconds with six, so with forty it never came back.
+func TestValidateDocument_PathNameIsNotAQuery(t *testing.T) {
+	spec := "openapi: 3.1.0\ninfo: {title: a, version: '1'}\npaths:\n" +
+		"  /x: {x-deep: " + strings.Repeat("{a: ", 60) + "1" + strings.Repeat("}", 60) + "}\n" +
+		"  \"/x']" + strings.Repeat("..*", 40) + "['y\": {get: {responses: {'200': {description: 5}}}}\n"
+	doc, err := libopenapi.NewDocument([]byte(spec))
+	require.NoError(t, err)
+
+	valid, errs := ValidateOpenAPIDocument(doc)
+
+	assert.False(t, valid)
+	require.Len(t, errs, 1)
+	require.Len(t, errs[0].SchemaValidationErrors, 1)
+	assert.Equal(t, "got number, want string", errs[0].SchemaValidationErrors[0].Reason)
+	assert.Equal(t, 5, errs[0].SchemaValidationErrors[0].Line)
 }
 
 func TestValidateDocument_UnquotedIntegerResponseCodeHelpfulError(t *testing.T) {

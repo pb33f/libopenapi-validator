@@ -221,6 +221,20 @@ func TestWithExistingOpts_NilSource(t *testing.T) {
 	assert.NotNil(t, opts.SchemaResourceCache)
 }
 
+func TestWithSchemaLoader(t *testing.T) {
+	assert.Nil(t, NewValidationOptions().SchemaLoader)
+
+	loader := jsonschema.SchemeURLLoader{"file": jsonschema.FileLoader{}}
+	opts := NewValidationOptions(WithSchemaLoader(loader))
+	assert.Equal(t, loader, opts.SchemaLoader)
+
+	copied := NewValidationOptions(WithExistingOpts(opts))
+	assert.Equal(t, loader, copied.SchemaLoader)
+
+	opts.Release()
+	assert.Nil(t, opts.SchemaLoader)
+}
+
 func TestWithSchemaResourceCache(t *testing.T) {
 	schemaResourceCache := validatorcache.NewDefaultSchemaResourceCache()
 	opts := NewValidationOptions(WithSchemaResourceCache(schemaResourceCache))

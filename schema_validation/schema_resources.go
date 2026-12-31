@@ -31,6 +31,78 @@ var renderSchemaWithRefs = func(schema *base.Schema) ([]byte, error) {
 
 var renderSchemaForValidation = RenderSchemaForValidation
 
+// documentLoader supplies the parts of a document that the compiler asks for by address: a schema by its $id, or a file
+// that only other parts of a registered file refer to, since the compiler goes through the whole of a file for any part
+// of it. They come from the index, so nothing is read or requested. Other addresses are left to the caller's loader.
+type documentLoader struct {
+	index    *index.SpecIndex
+	purpose  SchemaValidationPurpose
+	version  float32
+	options  *config.ValidationOptions
+	nodes    map[string]*yaml.Node
+	supplied jsonschema.URLLoader
+}
+
+func (l *documentLoader) Load(address string) (any, error) {
+	if node := l.documentNode(address); node != nil {
+		rendered, err := addSchemaDocumentResource(nil, l.nodes, address, node, l.purpose, l.options.SchemaResourceCache)
+		if err != nil {
+			return nil, err
+		}
+		return helpers.DecodeSchemaResource(rendered.RenderedJSON, l.options, l.version)
+	}
+	if l.supplied == nil {
+		return nil, helpers.ErrSchemaNotLoaded
+	}
+	return l.supplied.Load(address)
+}
+
+func (l *documentLoader) documentNode(address string) *yaml.Node {
+	if entry := l.index.GetSchemaById(address); entry != nil {
+		return entry.SchemaNode
+	}
+	rolodex := l.index.GetRolodex()
+	if rolodex == nil {
+		return nil
+	}
+	if entry := rolodex.LookupSchemaById(address); entry != nil {
+		return entry.SchemaNode
+	}
+	for _, file := range rolodex.GetIndexes() {
+		if file.GetSpecAbsolutePath() != "" && resourceNameForIndex(file, 0) == address {
+			return file.GetRootNode()
+		}
+	}
+	return nil
+}
+
+// withDocumentLoader returns a copy of the options that loads the schema's own document from its index. The nodes it
+// loads are added to nodes, where failures find their source.
+func withDocumentLoader(
+	schema *base.Schema,
+	purpose SchemaValidationPurpose,
+	options *config.ValidationOptions,
+	version float32,
+	nodes map[string]*yaml.Node,
+) *config.ValidationOptions {
+	if schema == nil || schema.GoLow() == nil || schema.GoLow().GetIndex() == nil {
+		return options
+	}
+	var loading config.ValidationOptions
+	if options != nil {
+		loading = *options
+	}
+	loading.SchemaLoader = &documentLoader{
+		index:    schema.GoLow().GetIndex(),
+		purpose:  purpose,
+		version:  version,
+		options:  &loading,
+		nodes:    nodes,
+		supplied: loading.SchemaLoader,
+	}
+	return &loading
+}
+
 // CompiledValidationSchema contains a schema compiled for validation plus the rendered schema context.
 type CompiledValidationSchema struct {
 	RenderedInline  []byte
@@ -73,7 +145,7 @@ func CompileSchemaForValidation(
 	}
 
 	if purpose == SchemaValidationPurposeGeneric && singleSchemaCompilePreferred(rendered) {
-		return compileSingleValidationSchema(schema, rendered, options, version)
+		return compileSingleValidationSchema(schema, rendered, purpose, options, version)
 	}
 
 	var resourceCache cache.SchemaResourceCache
@@ -87,13 +159,13 @@ func CompileSchemaForValidation(
 	}
 
 	if resourceSet == nil || len(resourceSet.resources) == 0 || resourceSet.entryName == "" {
-		return compileSingleValidationSchema(schema, rendered, options, version)
+		return compileSingleValidationSchema(schema, rendered, purpose, options, version)
 	}
 
 	compiled, compileErr := helpers.NewCompiledSchemaResourcesWithVersion(
 		resourceSet.entryName,
 		resourceSet.resources,
-		options,
+		withDocumentLoader(schema, purpose, options, version, resourceSet.resourceNodes),
 		version,
 	)
 	if compileErr != nil {
@@ -133,6 +205,7 @@ func (c *CompiledValidationSchema) ToCacheEntry(schema *base.Schema) *cache.Sche
 func compileSingleValidationSchema(
 	schema *base.Schema,
 	rendered *RenderedValidationSchema,
+	purpose SchemaValidationPurpose,
 	options *config.ValidationOptions,
 	version float32,
 ) (*CompiledValidationSchema, error) {
@@ -140,10 +213,11 @@ func compileSingleValidationSchema(
 	if schema != nil && schema.GoLow() != nil {
 		schemaName = fmt.Sprintf("%x", schema.GoLow().Hash())
 	}
+	resourceNodes := sourceNodesForRenderedSchema(schemaName, rendered.RenderedNode)
 	compiled, compileErr := helpers.NewCompiledSchemaWithVersion(
 		schemaName,
 		rendered.RenderedJSON,
-		options,
+		withDocumentLoader(schema, purpose, options, version, resourceNodes),
 		version,
 	)
 	if compileErr != nil {
@@ -154,7 +228,7 @@ func compileSingleValidationSchema(
 		ReferenceSchema: rendered.ReferenceSchema,
 		RenderedJSON:    rendered.RenderedJSON,
 		RenderedNode:    rendered.RenderedNode,
-		ResourceNodes:   sourceNodesForRenderedSchema(schemaName, rendered.RenderedNode),
+		ResourceNodes:   resourceNodes,
 		CompiledSchema:  compiled,
 	}, nil
 }

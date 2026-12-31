@@ -79,6 +79,7 @@ type ValidationOptions struct {
 	Formats                       map[string]func(v any) error
 	SchemaCache                   cache.SchemaCache         // Optional cache for compiled schemas
 	SchemaResourceCache           cache.SchemaResourceCache // Optional cache for rendered document-level schema resources
+	SchemaLoader                  jsonschema.URLLoader      // Loads the addresses that schemas name in $schema or $dynamicRef (nil = none are loaded)
 	PathTree                      radix.PathLookup          // O(k) path lookup via radix tree (built automatically)
 	Router                        router.Router             // Shared immutable request router, when constructed by the high-level validator.
 	pathTreeDisabled              bool                      // Internal: true if radix tree auto-build was disabled via DisablePathTree
@@ -167,6 +168,7 @@ func (o *ValidationOptions) Release() {
 	o.Formats = nil
 	o.SchemaCache = nil
 	o.SchemaResourceCache = nil
+	o.SchemaLoader = nil
 	o.PathTree = nil
 	o.Router = nil
 	o.Logger = nil
@@ -206,6 +208,7 @@ func WithExistingOpts(options *ValidationOptions) Option {
 			o.Formats = options.Formats
 			o.SchemaCache = options.SchemaCache
 			o.SchemaResourceCache = options.SchemaResourceCache
+			o.SchemaLoader = options.SchemaLoader
 			o.PathTree = options.PathTree
 			o.Router = options.Router
 			o.pathTreeDisabled = options.pathTreeDisabled
@@ -446,6 +449,18 @@ func WithSchemaCache(schemaCache cache.SchemaCache) Option {
 func WithSchemaResourceCache(schemaResourceCache cache.SchemaResourceCache) Option {
 	return func(o *ValidationOptions) {
 		o.SchemaResourceCache = schemaResourceCache
+	}
+}
+
+// WithSchemaLoader supplies a loader for the addresses that schemas name, in $schema or $dynamicRef for example, and
+// that are not part of the document. Without one a schema that needs such an address does not compile. The JSON Schema
+// metaschemas and the OpenAPI dialects are built in and need no loader.
+//
+// The author of a document chooses the addresses. helpers.NewCompilerLoader reads any file and requests any HTTP
+// address, so use it only with documents you trust, or supply a loader that allows the addresses you expect.
+func WithSchemaLoader(loader jsonschema.URLLoader) Option {
+	return func(o *ValidationOptions) {
+		o.SchemaLoader = loader
 	}
 }
 
