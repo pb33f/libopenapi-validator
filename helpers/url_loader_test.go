@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/pb33f/testify/require"
+
+	"github.com/pb33f/libopenapi-validator/config"
 )
 
 // Test the Load function for a successful case
@@ -101,4 +103,55 @@ func TestNewCompilerLoader(t *testing.T) {
 	require.NotNil(t, loader["http"])
 	require.NotNil(t, loader["https"])
 	require.NotNil(t, loader["file"])
+}
+
+type loaderFunc func(url string) (any, error)
+
+func (f loaderFunc) Load(url string) (any, error) { return f(url) }
+
+func TestNewCompiledSchema_MetaschemasNeedNoLoader(t *testing.T) {
+	options := config.NewValidationOptions(config.WithSchemaLoader(loaderFunc(func(url string) (any, error) {
+		t.Errorf("asked to load %s", url)
+		return nil, ErrSchemaNotLoaded
+	})))
+	for _, metaschema := range []string{
+		"http://json-schema.org/draft-04/schema#",
+		"http://json-schema.org/draft-07/schema#",
+		"https://json-schema.org/draft/2019-09/schema",
+		"https://json-schema.org/draft/2020-12/schema",
+		"https://spec.openapis.org/oas/3.1/dialect/base",
+		"https://spec.openapis.org/oas/3.1/dialect/2024-11-10",
+		"https://spec.openapis.org/oas/3.2/dialect/2025-09-17",
+	} {
+		schema, err := NewCompiledSchema("test", []byte(`{"$schema":"`+metaschema+`","type":"object","properties":{"a":{"type":"string"}}}`), options)
+		require.NoError(t, err, metaschema)
+		require.NoError(t, schema.Validate(map[string]any{"a": "x"}), metaschema)
+		require.Error(t, schema.Validate(map[string]any{"a": true}), metaschema)
+
+		// schemas are still checked against the metaschema.
+		_, err = NewCompiledSchema("test", []byte(`{"$schema":"`+metaschema+`","type":"nothing"}`), options)
+		require.ErrorContains(t, err, "not valid against metaschema", metaschema)
+	}
+}
+
+func TestNewCompiledSchema_LoadsOnlyWithSuppliedLoader(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		fmt.Fprintln(w, `{"$schema":"https://json-schema.org/draft/2020-12/schema","const":"loaded"}`)
+	}))
+	defer server.Close()
+	schema := []byte(`{"properties":{"a":{"$dynamicRef":"` + server.URL + `/schema.json"}}}`)
+
+	for _, options := range []*config.ValidationOptions{nil, config.NewValidationOptions()} {
+		_, err := NewCompiledSchema("test", schema, options)
+		require.ErrorContains(t, err, ErrSchemaNotLoaded.Error())
+	}
+	require.Zero(t, requests)
+
+	compiled, err := NewCompiledSchema("test", schema, config.NewValidationOptions(config.WithSchemaLoader(NewCompilerLoader())))
+	require.NoError(t, err)
+	require.Equal(t, 1, requests)
+	require.NoError(t, compiled.Validate(map[string]any{"a": "loaded"}))
+	require.Error(t, compiled.Validate(map[string]any{"a": "other"}))
 }

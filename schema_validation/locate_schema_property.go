@@ -5,20 +5,17 @@ package schema_validation
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 
+	"github.com/go-openapi/jsonpointer"
 	"github.com/pb33f/go-yaml"
-	"github.com/pb33f/jsonpath/pkg/jsonpath"
-	"github.com/pb33f/jsonpath/pkg/jsonpath/config"
-	"github.com/pb33f/libopenapi/utils"
 )
 
-// LocateSchemaPropertyNodeByJSONPath will locate a schema property node by a JSONPath. It converts something like
-// #/components/schemas/MySchema/properties/MyProperty to something like $.components.schemas.MySchema.properties.MyProperty
+// LocateSchemaPropertyNodeByJSONPath will locate a schema property node by its location, a JSON Pointer such as
+// #/components/schemas/MySchema/properties/MyProperty
 func LocateSchemaPropertyNodeByJSONPath(doc *yaml.Node, JSONPath string) *yaml.Node {
-	JSONPath = normalizeKeywordLocation(JSONPath)
-	_, path := utils.ConvertComponentIdIntoFriendlyPathSearch(JSONPath)
-	return locateSchemaPropertyNode(doc, path)
+	return locateSchemaPropertyNode(rootContentNode(doc), normalizeKeywordLocation(JSONPath))
 }
 
 // LocateSchemaPropertyNodeByJSONPathFallback locates a schema node using a primary and fallback keyword location.
@@ -107,30 +104,38 @@ func rootContentNode(node *yaml.Node) *yaml.Node {
 	return node
 }
 
-func locateSchemaPropertyNode(doc *yaml.Node, path string) *yaml.Node {
-	if path == "" {
+// locateSchemaPropertyNode follows a JSON Pointer down from a node. The names in it come from the document, so they
+// are only ever compared with keys. Written into a JSONPath, a name can hold a query of its own, and one that never ends.
+func locateSchemaPropertyNode(node *yaml.Node, pointer string) *yaml.Node {
+	pointer = strings.TrimPrefix(strings.TrimPrefix(pointer, "#"), "/")
+	if pointer == "" {
 		return nil
 	}
-	var locatedNode *yaml.Node
-	doneChan := make(chan bool)
-	locatedNodeChan := make(chan *yaml.Node)
-	go func() {
-		defer func() {
-			if err := recover(); err != nil {
-				doneChan <- true
-			}
-		}()
-		jsonPath, _ := jsonpath.NewPath(path, config.WithLazyContextTracking())
-		locatedNodes := jsonPath.Query(doc)
-		if len(locatedNodes) > 0 {
-			locatedNode = locatedNodes[0]
+	for segment := range strings.SplitSeq(pointer, "/") {
+		if node = locateChildNode(node, segment); node == nil {
+			return nil
 		}
-		locatedNodeChan <- locatedNode
-	}()
-	select {
-	case locatedNode = <-locatedNodeChan:
-		return locatedNode
-	case <-doneChan:
+	}
+	return node
+}
+
+func locateChildNode(node *yaml.Node, segment string) *yaml.Node {
+	if node == nil {
 		return nil
 	}
+	switch node.Kind {
+	case yaml.MappingNode:
+		if child := mappingValue(node, jsonpointer.Unescape(segment)); child != nil {
+			return child
+		}
+		// Absolute keyword locations are URLs, with their names percent-encoded.
+		if decoded, err := url.PathUnescape(segment); err == nil && decoded != segment {
+			return mappingValue(node, jsonpointer.Unescape(decoded))
+		}
+	case yaml.SequenceNode:
+		if i, err := strconv.Atoi(segment); err == nil && i >= 0 && i < len(node.Content) {
+			return node.Content[i]
+		}
+	}
+	return nil
 }

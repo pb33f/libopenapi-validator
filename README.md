@@ -50,6 +50,12 @@ v := validator.NewValidatorFromV3Model(&model.Model,
 
 Use `router.NewRouter` for routing without validation, `WithBodyDecoder` and `WithBodyEncoder` for proprietary formats, and `WithAuthenticationFunc` for application-owned security checks. See the [complete validation guide](https://pb33f.io/libopenapi/validation/) for defaults, options, and examples.
 
+### Addresses named in schemas
+
+Schemas are compiled from the document alone. An address that a schema names in `$schema` or `$dynamicRef`, and that is not part of the document, is not loaded: that schema does not compile, and validating against it reports why. The JSON Schema metaschemas and the OpenAPI dialects are built in.
+
+To load other addresses, supply a loader with `config.WithSchemaLoader`. `helpers.NewCompilerLoader()` reads any file and requests any HTTP address, so use it only with documents you trust.
+
 ---
 
 ## Installation

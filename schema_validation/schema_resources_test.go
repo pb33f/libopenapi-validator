@@ -5,6 +5,8 @@ package schema_validation
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +24,7 @@ import (
 
 	validatorcache "github.com/pb33f/libopenapi-validator/cache"
 	"github.com/pb33f/libopenapi-validator/config"
+	"github.com/pb33f/libopenapi-validator/helpers"
 )
 
 type countingSchemaResourceCache struct {
@@ -1339,4 +1342,98 @@ components:
 	assert.False(t, ok)
 	assert.Nil(t, idx)
 	assert.Empty(t, pointer)
+}
+
+// The compiler goes through the whole of a file for any part of it, so it also asks for the files that the rest refers to.
+func TestCompileSchemaForValidation_PartOfFileWithOtherReferences(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"version.yaml": "type: object\nproperties:\n  version:\n    $ref: './cluster.yaml#/properties/version'",
+		"cluster.yaml": "type: object\nproperties:\n  version: {type: string}\n  window: {$ref: './window.yaml'}",
+		"window.yaml":  "type: object\nnullable: true\nproperties:\n  hour: {type: integer, minimum: 0, exclusiveMinimum: true}",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+	}
+	doc, err := libopenapi.NewDocumentWithConfiguration([]byte(`openapi: 3.0.3
+info: {title: a, version: '1'}
+paths:
+  /upgrade:
+    put:
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: 'version.yaml'}`), &datamodel.DocumentConfiguration{BasePath: dir, AllowFileReferences: true})
+	require.NoError(t, err)
+	model, err := doc.BuildV3Model()
+	require.NoError(t, err)
+	schema := model.Model.Paths.PathItems.GetOrZero("/upgrade").Put.RequestBody.Content.GetOrZero("application/json").Schema.Schema()
+
+	compiled, err := CompileSchemaForValidation(schema, SchemaValidationPurposeRequestBody, config.NewValidationOptions(), 3.0)
+
+	require.NoError(t, err)
+	assert.NoError(t, compiled.CompiledSchema.Validate(map[string]any{"version": "8"}))
+	assert.Error(t, compiled.CompiledSchema.Validate(map[string]any{"version": 8}))
+}
+
+// A document can name addresses in its schemas. Those of its own schemas are found in the document, and no others are
+// loaded unless the caller supplies a loader.
+func TestCompileSchemaForValidation_AddressesInDocument(t *testing.T) {
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		if r.URL.Path == "/meta" {
+			_, _ = w.Write([]byte(`{"$schema": "https://json-schema.org/draft/2020-12/schema"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"type": "integer"}`))
+	}))
+	defer server.Close()
+	file := filepath.Join(t.TempDir(), "secret.json")
+	require.NoError(t, os.WriteFile(file, []byte(`{"type": "integer"}`), 0o600))
+
+	for name, tc := range map[string]struct {
+		schema string
+		loads  bool
+	}{
+		"$id in the document": {schema: "{$id: 'SERVER/pet', type: object, properties: {a: {$ref: 'SERVER/tag'}}}"},
+		"$id without $ref":    {schema: "{type: object, properties: {a: {$dynamicRef: 'SERVER/tag'}}}"},
+		"$schema":             {schema: "{$schema: 'SERVER/meta', type: object, properties: {a: {type: integer}}}", loads: true},
+		"nested $schema":      {schema: "{type: object, properties: {a: {$schema: 'SERVER/meta', type: integer}}}", loads: true},
+		"$dynamicRef":         {schema: "{type: object, properties: {a: {$dynamicRef: 'SERVER/other'}}}", loads: true},
+		"$dynamicRef to file": {schema: "{type: object, properties: {a: {$dynamicRef: 'file://" + filepath.ToSlash(file) + "'}}}", loads: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requests = nil
+			doc, err := libopenapi.NewDocument([]byte(strings.ReplaceAll(`openapi: 3.1.0
+info: {title: a, version: '1'}
+paths: {}
+components:
+  schemas:
+    Pet: `+tc.schema+`
+    Tag: {$id: 'SERVER/tag', type: integer}`, "SERVER", server.URL)))
+			require.NoError(t, err)
+			model, err := doc.BuildV3Model()
+			require.NoError(t, err)
+			schema := model.Model.Components.Schemas.GetOrZero("Pet").Schema()
+
+			for _, purpose := range []SchemaValidationPurpose{SchemaValidationPurposeGeneric, SchemaValidationPurposeRequestBody} {
+				compiled, err := CompileSchemaForValidation(schema, purpose, config.NewValidationOptions(), 3.1)
+				if tc.loads {
+					assert.ErrorContains(t, err, helpers.ErrSchemaNotLoaded.Error())
+				} else {
+					require.NoError(t, err)
+					assert.NoError(t, compiled.CompiledSchema.Validate(map[string]any{"a": 1}))
+					assert.Error(t, compiled.CompiledSchema.Validate(map[string]any{"a": "x"}))
+				}
+			}
+			assert.Empty(t, requests)
+
+			compiled, err := CompileSchemaForValidation(schema, SchemaValidationPurposeGeneric,
+				config.NewValidationOptions(config.WithSchemaLoader(helpers.NewCompilerLoader())), 3.1)
+			require.NoError(t, err)
+			assert.NoError(t, compiled.CompiledSchema.Validate(map[string]any{"a": 1}))
+			assert.Error(t, compiled.CompiledSchema.Validate(map[string]any{"a": "x"}))
+			assert.Equal(t, tc.loads, len(requests) > 0 || strings.Contains(tc.schema, "file:"))
+		})
+	}
 }

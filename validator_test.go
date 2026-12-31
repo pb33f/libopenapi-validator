@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode"
 
@@ -322,6 +323,60 @@ paths:
 	assert.True(t, strictSubTypes[errors.StrictSubTypeHeader])
 	assert.True(t, strictSubTypes[errors.StrictSubTypeQuery])
 	assert.True(t, strictSubTypes[errors.StrictSubTypeCookie])
+}
+
+// Building a validator compiles every schema, and strict mode compiles the choices of a oneOf on its own. Neither may
+// request an address that the author of the document wrote into a schema.
+func TestNewValidator_DoesNotRequestAddressesInDocument(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"$schema": "https://json-schema.org/draft/2020-12/schema"}`))
+	}))
+	defer server.Close()
+	doc, err := libopenapi.NewDocument([]byte(strings.ReplaceAll(`openapi: 3.1.0
+info: {title: a, version: '1'}
+paths:
+  /meta:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {$schema: 'SERVER/meta', type: object}
+      responses: {'200': {description: ok}}
+  /pets:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/Pet'
+                - {type: object, required: [other]}
+      responses: {'200': {description: ok}}
+components:
+  schemas:
+    Pet: {$id: 'SERVER/pet', type: object, properties: {tag: {$ref: 'SERVER/tag'}}}
+    Tag: {$id: 'SERVER/tag', type: integer}`, "SERVER", server.URL)))
+	require.NoError(t, err)
+
+	v, errs := NewValidator(doc, config.WithStrictMode())
+	require.Empty(t, errs)
+	validate := func(path, body string) []*errors.ValidationError {
+		request, _ := http.NewRequest(http.MethodPost, "https://things.com"+path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		_, validationErrors := v.ValidateHttpRequest(request)
+		return validationErrors
+	}
+
+	assert.Empty(t, validate("/pets", `{"tag": 1}`))
+	undeclared := validate("/pets", `{"tag": 1, "extra": 2}`)
+	require.Len(t, undeclared, 1)
+	assert.Contains(t, undeclared[0].Message, "extra")
+	unknown := validate("/meta", `{}`)
+	require.Len(t, unknown, 1)
+	assert.Contains(t, unknown[0].Reason, helpers.ErrSchemaNotLoaded.Error())
+	assert.Zero(t, requests.Load())
 }
 
 func TestStrictMode_ValidateHttpResponseHeadersIntegration(t *testing.T) {

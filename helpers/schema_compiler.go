@@ -110,7 +110,7 @@ func NewCompiledSchema(name string, jsonSchema []byte, o *config.ValidationOptio
 // - version 3.1+: Rejects OpenAPI 3.0 keywords like 'nullable' (strict JSON Schema compliance)
 func NewCompiledSchemaWithVersion(name string, jsonSchema []byte, options *config.ValidationOptions, version float32) (*jsonschema.Schema, error) {
 	compiler := NewCompilerWithOptions(options)
-	compiler.UseLoader(NewCompilerLoader())
+	compiler.UseLoader(newSchemaLoader(options))
 
 	configureOpenAPICompiler(compiler, options, version)
 	jsonSchema = prepareSchemaForVersion(jsonSchema, options, version)
@@ -142,7 +142,7 @@ func NewCompiledSchemaResourcesWithVersion(
 	version float32,
 ) (*jsonschema.Schema, error) {
 	compiler := NewCompilerWithOptions(options)
-	compiler.UseLoader(NewCompilerLoader())
+	compiler.UseLoader(newSchemaLoader(options))
 	configureOpenAPICompiler(compiler, options, version)
 
 	resourceNames := make([]string, 0, len(resources))
@@ -152,8 +152,7 @@ func NewCompiledSchemaResourcesWithVersion(
 	sort.Strings(resourceNames)
 
 	for _, resourceName := range resourceNames {
-		preparedSchema := prepareSchemaForVersion(resources[resourceName], options, version)
-		decodedSchema, err := jsonschema.UnmarshalJSON(bytes.NewReader(preparedSchema))
+		decodedSchema, err := DecodeSchemaResource(resources[resourceName], options, version)
 		if err != nil {
 			return nil, fmt.Errorf("failed to unmarshal JSON schema resource %q: %w", resourceName, err)
 		}
@@ -169,6 +168,11 @@ func NewCompiledSchemaResourcesWithVersion(
 	}
 
 	return jsch, nil
+}
+
+// DecodeSchemaResource prepares a rendered JSON Schema resource for a version of OpenAPI, and decodes it for the compiler.
+func DecodeSchemaResource(jsonSchema []byte, options *config.ValidationOptions, version float32) (any, error) {
+	return jsonschema.UnmarshalJSON(bytes.NewReader(prepareSchemaForVersion(jsonSchema, options, version)))
 }
 
 func configureOpenAPICompiler(compiler *jsonschema.Compiler, options *config.ValidationOptions, version float32) {
